@@ -1,0 +1,433 @@
+version: "3.9"
+
+# ─── Networks ─────────────────────────────────────────────────────────────────
+networks:
+  govprocure_net:
+    driver: bridge
+
+# ─── Volumes ──────────────────────────────────────────────────────────────────
+volumes:
+  postgres_data:
+  redis_data:
+  elasticsearch_data:
+  chromadb_data:
+  ollama_data:
+  rfp_documents:
+  logs:
+
+# ─── Services ─────────────────────────────────────────────────────────────────
+services:
+
+  # ── PostgreSQL ────────────────────────────────────────────────────────────
+  postgres:
+    image: postgres:16-alpine
+    container_name: govprocure_postgres
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: procurement_db
+      POSTGRES_USER: procurement_user
+      POSTGRES_PASSWORD: procurement_pass
+      PGDATA: /var/lib/postgresql/data/pgdata
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    ports:
+      - "5432:5432"
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U procurement_user -d procurement_db"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+      start_period: 10s
+
+  # ── Redis ─────────────────────────────────────────────────────────────────
+  redis:
+    image: redis:7-alpine
+    container_name: govprocure_redis
+    restart: unless-stopped
+    command: >
+      redis-server
+      --appendonly yes
+      --maxmemory 512mb
+      --maxmemory-policy allkeys-lru
+      --save 60 100
+    volumes:
+      - redis_data:/data
+    ports:
+      - "6379:6379"
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 10s
+      timeout: 5s
+      retries: 5
+
+  # ── Elasticsearch ─────────────────────────────────────────────────────────
+  elasticsearch:
+    image: docker.elastic.co/elasticsearch/elasticsearch:8.15.2
+    container_name: govprocure_elasticsearch
+    restart: unless-stopped
+    environment:
+      - discovery.type=single-node
+      - xpack.security.enabled=false
+      - xpack.security.enrollment.enabled=false
+      - "ES_JAVA_OPTS=-Xms1g -Xmx1g"
+      - cluster.name=govprocure-cluster
+      - bootstrap.memory_lock=true
+      - network.host=0.0.0.0
+    ulimits:
+      memlock:
+        soft: -1
+        hard: -1
+      nofile:
+        soft: 65536
+        hard: 65536
+    volumes:
+      - elasticsearch_data:/usr/share/elasticsearch/data
+    ports:
+      - "9200:9200"
+      - "9300:9300"
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:9200/_cluster/health?wait_for_status=yellow&timeout=5s || exit 1"]
+      interval: 20s
+      timeout: 15s
+      retries: 10
+      start_period: 90s
+
+  # ── ChromaDB ──────────────────────────────────────────────────────────────
+  chromadb:
+    image: chromadb/chroma:0.5.12
+    container_name: govprocure_chromadb
+    restart: unless-stopped
+    environment:
+      - CHROMA_SERVER_HOST=0.0.0.0
+      - CHROMA_SERVER_HTTP_PORT=8001
+      - ANONYMIZED_TELEMETRY=false
+      - ALLOW_RESET=true
+      - IS_PERSISTENT=true
+      - PERSIST_DIRECTORY=/chroma/chroma
+    volumes:
+      - chromadb_data:/chroma/chroma
+    ports:
+      - "8001:8001"
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8001/api/v1/heartbeat || exit 1"]
+      interval: 15s
+      timeout: 10s
+      retries: 5
+      start_period: 20s
+
+  # ── Ollama (Local LLM Server) ─────────────────────────────────────────────
+  ollama:
+    image: ollama/ollama:latest
+    container_name: govprocure_ollama
+    restart: unless-stopped
+    volumes:
+      - ollama_data:/root/.ollama
+    ports:
+      - "11434:11434"
+    networks:
+      - govprocure_net
+    # Uncomment for NVIDIA GPU support:
+    # deploy:
+    #   resources:
+    #     reservations:
+    #       devices:
+    #         - driver: nvidia
+    #           count: 1
+    #           capabilities: [gpu]
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:11434/api/tags || exit 1"]
+      interval: 30s
+      timeout: 20s
+      retries: 5
+      start_period: 60s
+
+  # ── Ollama Model Puller (one-time setup) ──────────────────────────────────
+  ollama-model-puller:
+    image: ollama/ollama:latest
+    container_name: govprocure_model_puller
+    depends_on:
+      ollama:
+        condition: service_healthy
+    networks:
+      - govprocure_net
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        echo "=== Pulling LLM models ==="
+        OLLAMA_HOST=http://ollama:11434 ollama pull llama3:8b
+        echo "LLM model ready."
+        OLLAMA_HOST=http://ollama:11434 ollama pull nomic-embed-text
+        echo "Embedding model ready."
+        echo "=== All models loaded ==="
+    restart: on-failure
+    profiles:
+      - setup
+
+  # ── FastAPI Backend ───────────────────────────────────────────────────────
+  backend:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_backend
+    restart: unless-stopped
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - POSTGRES_PORT=5432
+      - REDIS_HOST=redis
+      - REDIS_PORT=6379
+      - ES_HOST=elasticsearch
+      - ES_PORT=9200
+      - CHROMA_HOST=chromadb
+      - CHROMA_PORT=8001
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DOWNLOAD_DIR=/app/data/rfp_documents
+      - LOG_LEVEL=INFO
+    volumes:
+      - rfp_documents:/app/data/rfp_documents
+      - logs:/app/logs
+    ports:
+      - "8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_healthy
+      elasticsearch:
+        condition: service_healthy
+      chromadb:
+        condition: service_healthy
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "curl -sf http://localhost:8000/api/health || exit 1"]
+      interval: 30s
+      timeout: 15s
+      retries: 5
+      start_period: 45s
+
+  # ── Celery Worker — General + Processing + Search ─────────────────────────
+  celery-worker:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_celery_worker
+    restart: unless-stopped
+    command: >
+      celery -A backend.tasks.celery_app worker
+      --queues=default,processing,search
+      --concurrency=4
+      --loglevel=info
+      --max-tasks-per-child=100
+      --without-gossip
+      --without-mingle
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - REDIS_HOST=redis
+      - ES_HOST=elasticsearch
+      - CHROMA_HOST=chromadb
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DOWNLOAD_DIR=/app/data/rfp_documents
+    volumes:
+      - rfp_documents:/app/data/rfp_documents
+      - logs:/app/logs
+    depends_on:
+      - backend
+    networks:
+      - govprocure_net
+
+  # ── Celery Worker — AI Queue (LLM tasks, single concurrency) ─────────────
+  celery-worker-ai:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_celery_ai
+    restart: unless-stopped
+    command: >
+      celery -A backend.tasks.celery_app worker
+      --queues=ai
+      --concurrency=1
+      --loglevel=info
+      --max-tasks-per-child=25
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - REDIS_HOST=redis
+      - ES_HOST=elasticsearch
+      - CHROMA_HOST=chromadb
+      - OLLAMA_BASE_URL=http://ollama:11434
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DOWNLOAD_DIR=/app/data/rfp_documents
+    volumes:
+      - rfp_documents:/app/data/rfp_documents
+      - logs:/app/logs
+    depends_on:
+      - backend
+    networks:
+      - govprocure_net
+
+  # ── Celery Worker — Crawler Queue ─────────────────────────────────────────
+  celery-worker-crawler:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_celery_crawler
+    restart: unless-stopped
+    command: >
+      celery -A backend.tasks.celery_app worker
+      --queues=crawler
+      --concurrency=2
+      --loglevel=info
+      --max-tasks-per-child=50
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - REDIS_HOST=redis
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+      - DOWNLOAD_DIR=/app/data/rfp_documents
+    volumes:
+      - rfp_documents:/app/data/rfp_documents
+      - logs:/app/logs
+    depends_on:
+      - backend
+    networks:
+      - govprocure_net
+
+  # ── Celery Beat — Periodic Task Scheduler ────────────────────────────────
+  celery-beat:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_celery_beat
+    restart: unless-stopped
+    command: >
+      celery -A backend.tasks.celery_app beat
+      --loglevel=info
+      --scheduler celery.beat:PersistentScheduler
+      --pidfile=/tmp/celerybeat.pid
+    env_file:
+      - ./backend/.env
+    environment:
+      - POSTGRES_HOST=postgres
+      - REDIS_HOST=redis
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    volumes:
+      - logs:/app/logs
+    depends_on:
+      - backend
+    networks:
+      - govprocure_net
+
+  # ── Flower — Celery Monitoring UI ─────────────────────────────────────────
+  flower:
+    build:
+      context: ./backend
+      dockerfile: ../infrastructure/docker/Dockerfile.backend
+      target: production
+    container_name: govprocure_flower
+    restart: unless-stopped
+    command: >
+      celery -A backend.tasks.celery_app flower
+      --port=5555
+      --broker=redis://redis:6379/0
+      --url_prefix=flower
+    environment:
+      - CELERY_BROKER_URL=redis://redis:6379/0
+      - CELERY_RESULT_BACKEND=redis://redis:6379/0
+    ports:
+      - "5555:5555"
+    depends_on:
+      - redis
+    networks:
+      - govprocure_net
+
+  # ── Next.js Frontend ──────────────────────────────────────────────────────
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: ../infrastructure/docker/Dockerfile.frontend
+      args:
+        - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+    container_name: govprocure_frontend
+    restart: unless-stopped
+    environment:
+      - NODE_ENV=production
+      - NEXT_PUBLIC_API_BASE_URL=http://localhost:8000
+      - API_BASE_URL=http://backend:8000
+    ports:
+      - "3000:3000"
+    depends_on:
+      - backend
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:3000/ || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 5
+      start_period: 30s
+
+  # ── Nginx Reverse Proxy ───────────────────────────────────────────────────
+  nginx:
+    image: nginx:1.27-alpine
+    container_name: govprocure_nginx
+    restart: unless-stopped
+    volumes:
+      - ./infrastructure/nginx/nginx.conf:/etc/nginx/nginx.conf:ro
+      - logs:/var/log/nginx
+    ports:
+      - "80:80"
+    depends_on:
+      - frontend
+      - backend
+    networks:
+      - govprocure_net
+    healthcheck:
+      test: ["CMD-SHELL", "nginx -t && curl -sf http://localhost/health || exit 1"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+  # ── Kibana — Elasticsearch Visualization (optional) ───────────────────────
+  kibana:
+    image: docker.elastic.co/kibana/kibana:8.15.2
+    container_name: govprocure_kibana
+    restart: unless-stopped
+    environment:
+      - ELASTICSEARCH_HOSTS=http://elasticsearch:9200
+      - xpack.security.enabled=false
+      - xpack.fleet.enabled=false
+    ports:
+      - "5601:5601"
+    depends_on:
+      elasticsearch:
+        condition: service_healthy
+    networks:
+      - govprocure_net
+    profiles:
+      - monitoring
