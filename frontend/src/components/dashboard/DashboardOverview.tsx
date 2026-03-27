@@ -1,303 +1,314 @@
 'use client';
 
-import { useState, useEffect } from 'react';
-import Link from 'next/link';
-import { rfpApi, taskApi, systemApi } from '@/lib/api';
-import type { RFPOpportunitySummary, RecommendationsResponse, SystemHealth } from '@/types';
+import { useEffect, useMemo, useState } from 'react';
+import { rfpApi, systemApi } from '@/lib/api';
+import type { DemoAnalyzeUrlResponse, PrioritizeRFPsResponse, PrioritizedOpportunity, RFPOpportunitySummary, SystemHealth } from '@/types';
 
-const DOMAIN_COLORS: Record<string, string> = {
-  AI: 'bg-purple-100 text-purple-800',
-  'Cloud Computing': 'bg-blue-100 text-blue-800',
-  Cybersecurity: 'bg-red-100 text-red-800',
-  'Data Analytics': 'bg-green-100 text-green-800',
-  GovTech: 'bg-yellow-100 text-yellow-800',
-  'Digital Transformation': 'bg-indigo-100 text-indigo-800',
-  'IT Services': 'bg-gray-100 text-gray-800',
-  Other: 'bg-slate-100 text-slate-600',
-};
+function decisionStyle(decision?: string) {
+  if (decision === 'BID') return 'bg-emerald-600 text-white';
+  if (decision === 'CONDITIONAL_BID' || decision === 'REVIEW') return 'bg-amber-500 text-white';
+  return 'bg-red-600 text-white';
+}
 
-const REC_COLORS: Record<string, string> = {
-  BID: 'bg-emerald-100 text-emerald-800 border border-emerald-200',
-  REVIEW: 'bg-amber-100 text-amber-800 border border-amber-200',
-  NO_BID: 'bg-red-100 text-red-700 border border-red-200',
-};
+function decisionText(decision?: string) {
+  if (!decision) return 'NO DECISION';
+  return decision.replace('_', ' ');
+}
 
-function ScoreBar({ score }: { score?: number }) {
-  const s = score ?? 0;
-  const pct = (s / 10) * 100;
-  const color = s >= 7.5 ? 'bg-emerald-500' : s >= 5 ? 'bg-amber-400' : 'bg-red-400';
+function asPercent(value?: number) {
+  if (value == null) return '0%';
+  if (value <= 1) return `${Math.round(value * 100)}%`;
+  return `${Math.round(value)}%`;
+}
+
+function metricCard(label: string, value: string, tone: 'default' | 'strong' = 'default') {
   return (
-    <div className="flex items-center gap-2">
-      <div className="flex-1 bg-gray-200 rounded-full h-2">
-        <div className={`${color} h-2 rounded-full transition-all`} style={{ width: `${pct}%` }} />
-      </div>
-      <span className="text-xs font-semibold text-gray-700 w-8 text-right">{s.toFixed(1)}</span>
+    <div className={`rounded-xl border ${tone === 'strong' ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white text-slate-900'} p-4`}>
+      <div className={`text-xs uppercase tracking-wide ${tone === 'strong' ? 'text-slate-300' : 'text-slate-500'}`}>{label}</div>
+      <div className="mt-2 text-2xl font-semibold">{value}</div>
     </div>
   );
 }
 
-function StatCard({ title, value, icon, color }: {
-  title: string; value: string | number; icon: string; color: string;
-}) {
+function listOrFallback(values: string[], fallback: string) {
+  if (!values.length) return <p className="text-sm text-slate-500">{fallback}</p>;
   return (
-    <div className={`${color} rounded-xl p-6 shadow-sm border border-white/20`}>
-      <div className="flex items-center justify-between mb-3">
-        <span className="text-2xl">{icon}</span>
-      </div>
-      <div className="text-3xl font-bold text-gray-800">{value}</div>
-      <div className="text-sm text-gray-600 mt-1">{title}</div>
-    </div>
+    <ul className="space-y-2">
+      {values.map((item) => (
+        <li key={item} className="text-sm text-slate-700 leading-6">• {item}</li>
+      ))}
+    </ul>
   );
 }
 
 export default function DashboardOverview() {
-  const [rfps, setRfps] = useState<RFPOpportunitySummary[]>([]);
-  const [recommendations, setRecommendations] = useState<RFPOpportunitySummary[]>([]);
   const [health, setHealth] = useState<SystemHealth | null>(null);
+  const [rfps, setRfps] = useState<RFPOpportunitySummary[]>([]);
+  const [decisionData, setDecisionData] = useState<PrioritizeRFPsResponse | null>(null);
+  const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState(true);
-  const [crawling, setCrawling] = useState(false);
-  const [stats, setStats] = useState({
-    total: 0, active: 0, analyzed: 0, bid_recommendations: 0,
-  });
 
-  useEffect(() => {
-    loadDashboard();
-  }, []);
+  const [demoUrl, setDemoUrl] = useState('https://example.com/sample.pdf');
+  const [demoLoading, setDemoLoading] = useState(false);
+  const [demoError, setDemoError] = useState('');
+  const [demoResult, setDemoResult] = useState<DemoAnalyzeUrlResponse | null>(null);
+
+  const selectedOpportunity = useMemo<PrioritizedOpportunity | null>(() => {
+    const items = decisionData?.top_opportunities || [];
+    if (!items.length) return null;
+    return items.find((item) => item.rfp_id === selectedId) || items[0];
+  }, [decisionData, selectedId]);
 
   async function loadDashboard() {
     setLoading(true);
     try {
-      const [rfpData, recData, healthData] = await Promise.allSettled([
-        rfpApi.list({ page: 1, size: 50, sort_by: 'created_at', sort_order: 'desc' }),
-        rfpApi.recommendations({ limit: 10, min_score: 6.0 }),
+      const [healthResp, rfpResp] = await Promise.all([
         systemApi.health(),
+        rfpApi.list({ page: 1, size: 40, status: 'ACTIVE', sort_by: 'relevance_score', sort_order: 'desc' }),
       ]);
 
-      if (rfpData.status === 'fulfilled') {
-        setRfps(rfpData.value.items);
-        const items = rfpData.value.items;
-        setStats({
-          total: rfpData.value.total,
-          active: items.filter((r) => r.status === 'ACTIVE').length,
-          analyzed: items.filter((r) => r.ai_analyzed).length,
-          bid_recommendations: items.filter((r) => r.recommendation === 'BID').length,
-        });
+      setHealth(healthResp);
+      setRfps(rfpResp.items);
+
+      const ids = rfpResp.items.map((r) => r.id).slice(0, 20);
+      if (!ids.length) {
+        setDecisionData(null);
+        setSelectedId('');
+        return;
       }
-      if (recData.status === 'fulfilled') setRecommendations(recData.value.items);
-      if (healthData.status === 'fulfilled') setHealth(healthData.value);
-    } catch (e) {
-      console.error('Dashboard load error:', e);
+
+      try {
+        const prioritized = await rfpApi.prioritize({
+          rfp_ids: ids,
+          company_domain: 'example.com',
+          company_size_tier: 'medium',
+          number_of_bids_team_can_handle: 5,
+          number_of_engineers: 2,
+          number_of_proposal_writers: 1,
+          number_of_compliance_specialists: 1,
+          planning_horizon_weeks: 4,
+        });
+        setDecisionData(prioritized);
+        setSelectedId((current) => current || prioritized.top_opportunities[0]?.rfp_id || '');
+      } catch {
+        setDecisionData(null);
+      }
     } finally {
       setLoading(false);
     }
   }
 
-  async function handleTriggerCrawl() {
-    setCrawling(true);
+  useEffect(() => {
+    loadDashboard();
+  }, []);
+
+  async function handleDemoAnalyze(event: React.FormEvent) {
+    event.preventDefault();
+    setDemoError('');
+    setDemoLoading(true);
+    setDemoResult(null);
     try {
-      await taskApi.triggerCrawlAll();
-      setTimeout(loadDashboard, 3000);
-    } catch (e) {
-      console.error('Crawl trigger error:', e);
+      const result = await rfpApi.demoAnalyzeUrl({
+        rfp_url: demoUrl,
+        company_domain: 'example.com',
+        company_size_tier: 'medium',
+      });
+      setDemoResult(result);
+      await loadDashboard();
+    } catch (error: unknown) {
+      setDemoError(error instanceof Error ? error.message : 'Unable to analyze URL');
     } finally {
-      setTimeout(() => setCrawling(false), 5000);
+      setDemoLoading(false);
     }
   }
 
-  const formatValue = (v?: number) => {
-    if (!v) return 'N/A';
-    if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(1)}M`;
-    if (v >= 1_000) return `$${(v / 1_000).toFixed(0)}K`;
-    return `$${v.toLocaleString()}`;
-  };
-
-  const daysLeft = (d?: string) => {
-    if (!d) return null;
-    const diff = Math.floor((new Date(d).getTime() - Date.now()) / 86400000);
-    if (diff < 0) return 'Expired';
-    if (diff === 0) return 'Today';
-    return `${diff}d`;
-  };
-
-  const serviceStatus = (name: string) => {
-    const svc = health?.services?.[name as keyof typeof health.services];
-    return svc?.status === 'healthy' || svc?.status === 'green' || svc?.status === 'yellow';
-  };
+  const hardBlockers = selectedOpportunity?.hard_blockers || [];
+  const softBlockers = selectedOpportunity?.soft_blockers || [];
+  const missingCapabilities = [...hardBlockers, ...softBlockers].filter(
+    (x) => x.toLowerCase().includes('missing') || x.toLowerCase().includes('gap')
+  );
 
   return (
-    <div className="space-y-8">
-      {/* Header */}
-      <div className="flex items-center justify-between">
-        <div>
-          <h1 className="text-3xl font-bold text-gray-900">Procurement Intelligence</h1>
-          <p className="text-gray-500 mt-1">AI-powered government contract discovery and analysis</p>
-        </div>
-        <div className="flex gap-3">
-          <button
-            onClick={handleTriggerCrawl}
-            disabled={crawling}
-            className="flex items-center gap-2 bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white px-4 py-2 rounded-lg font-medium transition-colors"
-          >
-            {crawling ? (
-              <><span className="animate-spin">⟳</span> Crawling...</>
-            ) : (
-              <><span>⟳</span> Run Crawlers</>
-            )}
-          </button>
-          <button
-            onClick={loadDashboard}
-            className="flex items-center gap-2 bg-white hover:bg-gray-50 border border-gray-200 text-gray-700 px-4 py-2 rounded-lg font-medium transition-colors"
-          >
-            ↻ Refresh
-          </button>
-        </div>
-      </div>
-
-      {/* Stats */}
-      <div className="grid grid-cols-2 lg:grid-cols-4 gap-4">
-        <StatCard title="Total Opportunities" value={stats.total} icon="📋" color="bg-blue-50" />
-        <StatCard title="Active RFPs" value={stats.active} icon="✅" color="bg-green-50" />
-        <StatCard title="AI Analyzed" value={stats.analyzed} icon="🤖" color="bg-purple-50" />
-        <StatCard title="Bid Recommendations" value={stats.bid_recommendations} icon="🎯" color="bg-emerald-50" />
-      </div>
-
-      {/* Service Health */}
-      <div className="bg-white rounded-xl border border-gray-200 p-5">
-        <h2 className="font-semibold text-gray-800 mb-3 flex items-center gap-2">
-          <span>🔧</span> System Services
-          <span className={`ml-auto text-xs px-2 py-1 rounded-full ${health?.status === 'healthy' ? 'bg-green-100 text-green-700' : 'bg-yellow-100 text-yellow-700'}`}>
-            {health?.status || 'checking...'}
-          </span>
-        </h2>
-        <div className="grid grid-cols-2 md:grid-cols-5 gap-3">
-          {(['database', 'elasticsearch', 'chromadb', 'celery', 'ollama'] as const).map((svc) => (
-            <div key={svc} className="flex items-center gap-2 p-2 bg-gray-50 rounded-lg">
-              <span className={`w-2 h-2 rounded-full ${serviceStatus(svc) ? 'bg-green-400' : 'bg-red-400'}`} />
-              <span className="text-xs text-gray-600 capitalize">{svc}</span>
-            </div>
-          ))}
-        </div>
-      </div>
-
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-8">
-        {/* Top Recommendations */}
-        <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-            <h2 className="font-semibold text-gray-800 flex items-center gap-2">
-              <span>🎯</span> Top Bid Recommendations
-            </h2>
-            <Link href="/recommendations" className="text-xs text-blue-600 hover:underline">
-              View all →
-            </Link>
+    <div className="space-y-6">
+      <header className="rounded-2xl border border-slate-200 bg-white p-6">
+        <div className="flex flex-wrap items-start justify-between gap-4">
+          <div>
+            <h1 className="text-3xl font-semibold text-slate-900">RFP OS CORE</h1>
+            <p className="mt-2 text-sm text-slate-600">Decision intelligence workspace for bid / no-bid execution.</p>
           </div>
-          {loading ? (
-            <div className="p-8 text-center text-gray-400">Loading...</div>
-          ) : recommendations.length === 0 ? (
-            <div className="p-8 text-center text-gray-400">
-              <div className="text-3xl mb-2">🤖</div>
-              <p>No recommendations yet. Run AI analysis first.</p>
-            </div>
-          ) : (
-            <div className="divide-y divide-gray-50">
-              {recommendations.slice(0, 6).map((rec) => (
-                <Link key={rec.id} href={`/rfps/${rec.id}`} className="block px-6 py-4 hover:bg-gray-50 transition-colors">
-                  <div className="flex items-start justify-between gap-3 mb-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="font-medium text-gray-800 text-sm line-clamp-1">{rec.title}</p>
-                      <p className="text-xs text-gray-500 mt-0.5">{rec.agency}</p>
-                    </div>
-                    {rec.recommendation && (
-                      <span className={`text-xs px-2 py-0.5 rounded-full font-medium shrink-0 ${REC_COLORS[rec.recommendation]}`}>
-                        {rec.recommendation}
-                      </span>
-                    )}
-                  </div>
-                  <div className="flex items-center gap-3">
-                    {rec.domain && (
-                      <span className={`text-xs px-2 py-0.5 rounded-full ${DOMAIN_COLORS[rec.domain] || DOMAIN_COLORS.Other}`}>
-                        {rec.domain}
-                      </span>
-                    )}
-                    <span className="text-xs text-gray-400">{formatValue(rec.estimated_value)}</span>
-                    {rec.submission_deadline && (
-                      <span className="text-xs text-gray-400 ml-auto">
-                        ⏰ {daysLeft(rec.submission_deadline)}
-                      </span>
-                    )}
-                  </div>
-                  {rec.relevance_score != null && (
-                    <div className="mt-2">
-                      <ScoreBar score={rec.relevance_score} />
-                    </div>
-                  )}
-                </Link>
+          <div className="text-right">
+            <p className="text-xs uppercase tracking-wide text-slate-500">System Status</p>
+            <p className="mt-1 text-sm font-semibold text-slate-900">{health?.status || 'Checking'}</p>
+          </div>
+        </div>
+      </header>
+
+      <section className="rounded-2xl border border-slate-200 bg-white p-5">
+        <h2 className="text-lg font-semibold text-slate-900">Analyze RFP URL</h2>
+        <p className="mt-1 text-sm text-slate-500">Run end-to-end analysis and refresh decision intelligence for the active portfolio.</p>
+        <form onSubmit={handleDemoAnalyze} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
+          <input
+            type="url"
+            required
+            value={demoUrl}
+            onChange={(e) => setDemoUrl(e.target.value)}
+            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
+            placeholder="https://agency.gov/rfp.pdf"
+          />
+          <button
+            type="submit"
+            disabled={demoLoading}
+            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
+          >
+            {demoLoading ? 'Analyzing...' : 'Analyze'}
+          </button>
+        </form>
+        {demoError && <p className="mt-3 text-sm text-red-600">{demoError}</p>}
+        {demoResult && (
+          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
+            Analysis completed: {demoResult.bid_decision} · Match {demoResult.match_score} · Win {asPercent(demoResult.win_probability)}
+          </div>
+        )}
+      </section>
+
+      {loading ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-10 text-center text-slate-500">Loading decision intelligence...</section>
+      ) : !selectedOpportunity ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-8">
+          <h2 className="text-xl font-semibold text-slate-900">No analyzable opportunities yet</h2>
+          <p className="mt-2 text-sm text-slate-600">
+            The dashboard needs analyzed opportunities to generate bid decisions. Use Analyze RFP URL above to populate the decision engine.
+          </p>
+        </section>
+      ) : (
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-12">
+          <aside className="xl:col-span-3 rounded-2xl border border-slate-200 bg-white p-4">
+            <h3 className="text-sm font-semibold uppercase tracking-wide text-slate-500">Focus Candidates</h3>
+            <p className="mt-1 text-xs text-slate-500">Select an RFP to inspect bid rationale.</p>
+            <div className="mt-4 space-y-2">
+              {(decisionData?.top_opportunities || []).slice(0, 8).map((item) => (
+                <button
+                  key={item.rfp_id}
+                  onClick={() => setSelectedId(item.rfp_id)}
+                  className={`w-full rounded-xl border p-3 text-left transition ${selectedOpportunity.rfp_id === item.rfp_id ? 'border-slate-900 bg-slate-900 text-white' : 'border-slate-200 bg-white hover:border-slate-400'}`}
+                >
+                  <p className="text-xs uppercase tracking-wide opacity-80">Priority #{item.priority_rank}</p>
+                  <p className="mt-1 line-clamp-2 text-sm font-semibold">{item.title}</p>
+                  <p className="mt-1 text-xs opacity-80">{item.agency}</p>
+                </button>
               ))}
             </div>
-          )}
-        </div>
+          </aside>
 
-        {/* Recent Opportunities */}
-        <div className="bg-white rounded-xl border border-gray-200 overflow-hidden">
-          <div className="px-6 py-4 border-b border-gray-100 flex items-center justify-between">
-            <h2 className="font-semibold text-gray-800 flex items-center gap-2">
-              <span>📋</span> Recent Opportunities
-            </h2>
-            <Link href="/rfps" className="text-xs text-blue-600 hover:underline">
-              View all →
-            </Link>
+          <div className="xl:col-span-9 space-y-6">
+            <section className="rounded-2xl border border-slate-200 bg-white p-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div>
+                  <p className="text-xs uppercase tracking-wide text-slate-500">Selected RFP</p>
+                  <h2 className="mt-1 text-2xl font-semibold text-slate-900">{selectedOpportunity.title}</h2>
+                  <p className="mt-1 text-sm text-slate-600">{selectedOpportunity.agency}</p>
+                </div>
+                <span className={`rounded-full px-4 py-2 text-sm font-semibold ${decisionStyle(selectedOpportunity.decision)}`}>
+                  {decisionText(selectedOpportunity.decision)}
+                </span>
+              </div>
+              <div className="mt-5 grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-4">
+                {metricCard('Win Probability', asPercent(selectedOpportunity.win_probability), 'strong')}
+                {metricCard('Confidence Score', asPercent(selectedOpportunity.confidence))}
+                {metricCard('Match Score', `${selectedOpportunity.match_score?.toFixed?.(1) ?? selectedOpportunity.match_score}`)}
+                {metricCard('Priority Score', `${selectedOpportunity.priority_score?.toFixed?.(1) ?? selectedOpportunity.priority_score}`)}
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="text-lg font-semibold text-slate-900">Blockers & Risks</h3>
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Hard Blockers</p>
+                    <div className="flex flex-wrap gap-2">
+                      {hardBlockers.length ? hardBlockers.map((b) => (
+                        <span key={b} className="rounded-full bg-red-100 px-3 py-1 text-xs font-medium text-red-700">{b}</span>
+                      )) : <span className="text-sm text-slate-500">No hard blockers detected.</span>}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Soft Blockers</p>
+                    <div className="flex flex-wrap gap-2">
+                      {softBlockers.length ? softBlockers.map((b) => (
+                        <span key={b} className="rounded-full bg-amber-100 px-3 py-1 text-xs font-medium text-amber-800">{b}</span>
+                      )) : <span className="text-sm text-slate-500">No soft blockers detected.</span>}
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Missing Capabilities</p>
+                    {listOrFallback(missingCapabilities, 'No explicit capability gaps surfaced by the decision engine.')}
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="text-lg font-semibold text-slate-900">Strategic Insight</h3>
+                <div className="mt-4 grid grid-cols-2 gap-3">
+                  {metricCard('ROI Score', `${selectedOpportunity.roi_score?.toFixed?.(1) ?? selectedOpportunity.roi_score}`)}
+                  {metricCard('Strategic Score', `${selectedOpportunity.strategic_score?.toFixed?.(1) ?? selectedOpportunity.strategic_score}`)}
+                  {metricCard('Time-to-Cash', selectedOpportunity.estimated_timeline || '2-4 weeks')}
+                  {metricCard('Priority Rank', `#${selectedOpportunity.priority_rank}`)}
+                </div>
+              </div>
+            </section>
+
+            <section className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+              <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="text-lg font-semibold text-slate-900">Why This Decision</h3>
+                <div className="mt-4 space-y-4">
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Why Selected</p>
+                    {listOrFallback(selectedOpportunity.why_selected || [], 'Selection rationale will appear after multiple analyzed opportunities exist.')}
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Why Not Others</p>
+                    {listOrFallback(selectedOpportunity.why_not_others || [], 'Comparative reasons become available when portfolio ranking has alternatives.')}
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Risk Explanation</p>
+                    <p className="text-sm text-slate-700">Risk level is <span className="font-semibold">{selectedOpportunity.risk_level}</span> with fallback usage at {(selectedOpportunity.fallback_usage * 100).toFixed(0)}% and extraction reliability {(selectedOpportunity.extraction_reliability * 100).toFixed(0)}%.</p>
+                  </div>
+                </div>
+              </div>
+
+              <div className="rounded-2xl border border-slate-200 bg-white p-5">
+                <h3 className="text-lg font-semibold text-slate-900">Execution Plan</h3>
+                <div className="mt-4 space-y-4">
+                  <div className="grid grid-cols-2 gap-3">
+                    {metricCard('Estimated Effort', selectedOpportunity.effort_hours || '40-80')}
+                    {metricCard('Timeline', selectedOpportunity.estimated_timeline || '2-4 weeks')}
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Team Required</p>
+                    <div className="grid grid-cols-1 gap-2 text-sm text-slate-700 sm:grid-cols-3">
+                      <div className="rounded-lg bg-slate-50 p-2">Engineers: {selectedOpportunity.team_required?.engineers_hours ?? 0}h</div>
+                      <div className="rounded-lg bg-slate-50 p-2">Proposal: {selectedOpportunity.team_required?.proposal_writers_hours ?? 0}h</div>
+                      <div className="rounded-lg bg-slate-50 p-2">Compliance: {selectedOpportunity.team_required?.compliance_specialists_hours ?? 0}h</div>
+                    </div>
+                  </div>
+                  <div>
+                    <p className="mb-2 text-xs uppercase tracking-wide text-slate-500">Next Steps</p>
+                    {listOrFallback(selectedOpportunity.next_steps || [], 'Next steps will appear when a ranked execution plan is generated.')}
+                  </div>
+                </div>
+              </div>
+            </section>
           </div>
-          {loading ? (
-            <div className="p-8 text-center text-gray-400">Loading...</div>
-          ) : rfps.length === 0 ? (
-            <div className="p-8 text-center text-gray-400">
-              <div className="text-3xl mb-2">📭</div>
-              <p>No opportunities yet. Run crawlers to discover contracts.</p>
-              <button
-                onClick={handleTriggerCrawl}
-                className="mt-3 text-blue-600 text-sm hover:underline"
-              >
-                Run crawlers now →
-              </button>
-            </div>
-          ) : (
-            <div className="divide-y divide-gray-50">
-              {rfps.slice(0, 8).map((rfp) => (
-                <Link key={rfp.id} href={`/rfps/${rfp.id}`} className="block px-6 py-3 hover:bg-gray-50 transition-colors">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="flex-1 min-w-0">
-                      <p className="text-sm font-medium text-gray-800 line-clamp-1">{rfp.title}</p>
-                      <p className="text-xs text-gray-500">{rfp.agency}</p>
-                    </div>
-                    <div className="flex flex-col items-end gap-1 shrink-0">
-                      <span className={`text-xs px-2 py-0.5 rounded-full ${
-                        rfp.status === 'ACTIVE' ? 'bg-green-100 text-green-700' : 'bg-gray-100 text-gray-500'
-                      }`}>
-                        {rfp.status}
-                      </span>
-                      {rfp.ai_analyzed ? (
-                        <span className="text-xs text-purple-600">🤖 analyzed</span>
-                      ) : (
-                        <span className="text-xs text-gray-400">pending</span>
-                      )}
-                    </div>
-                  </div>
-                  <div className="flex items-center gap-2 mt-1">
-                    <span className="text-xs text-gray-400">{rfp.procurement_type}</span>
-                    <span className="text-gray-300">·</span>
-                    <span className="text-xs text-gray-400">{formatValue(rfp.estimated_value)}</span>
-                    {rfp.submission_deadline && (
-                      <>
-                        <span className="text-gray-300">·</span>
-                        <span className="text-xs text-gray-400">due {daysLeft(rfp.submission_deadline)}</span>
-                      </>
-                    )}
-                  </div>
-                </Link>
-              ))}
-            </div>
-          )}
         </div>
-      </div>
+      )}
+
+      {!loading && !!rfps.length && (
+        <section className="rounded-2xl border border-slate-200 bg-white p-5">
+          <p className="text-xs uppercase tracking-wide text-slate-500">Portfolio Coverage</p>
+          <p className="mt-2 text-sm text-slate-700">Analyzed against {rfps.length} active opportunities. Focus recommendation: <span className="font-semibold">{decisionData?.focus_mode_recommendation || 'FOCUS ON THESE - IGNORE OTHERS'}</span>.</p>
+        </section>
+      )}
     </div>
   );
 }

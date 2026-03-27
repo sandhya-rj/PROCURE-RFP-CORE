@@ -1,6 +1,7 @@
 # Alembic environment configuration
 # Generic, single-database configuration with async support.
 
+import os
 from logging.config import fileConfig
 
 from alembic import context
@@ -13,6 +14,11 @@ from backend.models import rfp, analysis, proposal  # noqa: F401
 
 # ── Alembic Config object ─────────────────────────────────────────────────
 config = context.config
+
+# Prefer DATABASE_URL from environment for local/dev automation.
+database_url = os.getenv("DATABASE_URL")
+if database_url:
+    config.set_main_option("sqlalchemy.url", database_url)
 
 # Set up Python logging from the config file (if present)
 if config.config_file_name is not None:

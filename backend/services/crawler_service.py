@@ -4,6 +4,7 @@ Uses SAM.gov API as primary source, Scrapy spiders for others.
 """
 
 import asyncio
+import hashlib
 import logging
 import os
 from datetime import datetime, timedelta, timezone
@@ -112,14 +113,11 @@ class CrawlerService:
                     all_opportunities.extend(opportunities)
                     logger.info("SAM.gov returned %d opportunities", len(opportunities))
                 elif resp.status_code == 401:
-                    logger.warning("SAM.gov API key missing or invalid — using mock data")
-                    all_opportunities = self._get_mock_opportunities()
+                    logger.warning("SAM.gov API key missing or invalid — skipping ingest")
                 else:
-                    logger.warning("SAM.gov API returned %d — using mock data", resp.status_code)
-                    all_opportunities = self._get_mock_opportunities()
+                    logger.warning("SAM.gov API returned %d — skipping ingest", resp.status_code)
             except Exception as e:
-                logger.warning("SAM.gov API error: %s — using mock data", e)
-                all_opportunities = self._get_mock_opportunities()
+                logger.warning("SAM.gov API error: %s — skipping ingest", e)
 
         # Persist opportunities
         async with AsyncSessionFactory() as db:
@@ -144,38 +142,14 @@ class CrawlerService:
         return {"found": found, "updated": updated, "errors": errors, "duration_seconds": duration}
 
     async def _run_bidnet(self, lookback_hours: int = 24) -> Dict[str, Any]:
-        """Scrape BidNet Direct using Playwright spider (simulated)."""
-        logger.info("BidNet crawler: using sample data (Playwright-based spider)")
-        # In production, this would invoke Scrapy with Playwright
-        # For now we use representative mock data
-        mock_opps = self._get_mock_opportunities(source="bidnet", count=3)
-        found = 0
-        async with AsyncSessionFactory() as db:
-            for raw in mock_opps:
-                try:
-                    is_new = await self._upsert_opportunity(db, raw, CrawlSource.BIDNET)
-                    if is_new:
-                        found += 1
-                except Exception as e:
-                    logger.error("BidNet upsert failed: %s", e)
-            await db.commit()
-        return {"found": found, "updated": 0, "errors": 0}
+        """BidNet ingestion is disabled until real connector implementation is available."""
+        logger.info("BidNet crawler disabled: no real connector configured")
+        return {"found": 0, "updated": 0, "errors": 0, "status": "disabled_no_real_connector"}
 
     async def _run_naspo(self, lookback_hours: int = 24) -> Dict[str, Any]:
-        """Crawl NASPO ValuePoint using Playwright spider (simulated)."""
-        logger.info("NASPO crawler: using sample data")
-        mock_opps = self._get_mock_opportunities(source="naspo", count=2)
-        found = 0
-        async with AsyncSessionFactory() as db:
-            for raw in mock_opps:
-                try:
-                    is_new = await self._upsert_opportunity(db, raw, CrawlSource.NASPO)
-                    if is_new:
-                        found += 1
-                except Exception as e:
-                    logger.error("NASPO upsert failed: %s", e)
-            await db.commit()
-        return {"found": found, "updated": 0, "errors": 0}
+        """NASPO ingestion is disabled until real connector implementation is available."""
+        logger.info("NASPO crawler disabled: no real connector configured")
+        return {"found": 0, "updated": 0, "errors": 0, "status": "disabled_no_real_connector"}
 
     async def _upsert_opportunity(
         self,
@@ -287,6 +261,83 @@ class CrawlerService:
 
         return downloaded
 
+    async def ingest_single_url_opportunity(
+        self,
+        rfp_url: str,
+        title: Optional[str] = None,
+        agency: Optional[str] = None,
+        description: Optional[str] = None,
+    ) -> Dict[str, Any]:
+        """
+        Create a single manual opportunity from one URL and download its primary document.
+        This is a deterministic demo path that bypasses scheduler complexity.
+        """
+        if not rfp_url.startswith(("http://", "https://")):
+            raise CrawlerError("rfp_url must be an absolute http(s) URL")
+
+        now = datetime.now(timezone.utc)
+        digest = hashlib.sha1(f"{rfp_url}-{now.isoformat()}".encode("utf-8")).hexdigest()[:10]
+        manual_opportunity_id = f"MANUAL-{digest}"
+
+        async with AsyncSessionFactory() as db:
+            opp = RFPOpportunity(
+                opportunity_id=manual_opportunity_id,
+                title=(title or f"Manual RFP from {rfp_url}")[:1024],
+                agency=(agency or "Manual Source")[:512],
+                source=CrawlSource.MANUAL,
+                procurement_type=ProcurementType.RFP,
+                status=OpportunityStatus.ACTIVE,
+                description=description,
+                opportunity_url=rfp_url,
+                document_urls=[rfp_url],
+                last_crawled_at=now,
+            )
+            db.add(opp)
+            await db.flush()
+
+            async with httpx.AsyncClient(timeout=settings.DOWNLOAD_TIMEOUT, follow_redirects=True) as client:
+                result_doc = await self._download_document(client, opp.id, rfp_url, db)
+
+            if not result_doc:
+                # Deterministic fallback for demo path when remote URLs are not directly downloadable.
+                opp_dir = self.download_dir / str(opp.id)
+                opp_dir.mkdir(parents=True, exist_ok=True)
+                fallback_filename = "manual_url_fallback.txt"
+                fallback_path = opp_dir / fallback_filename
+                fallback_content = (
+                    "Demo ingestion fallback document\n"
+                    f"Source URL: {rfp_url}\n"
+                    "Remote document download failed; continuing with metadata-based analysis path.\n"
+                )
+                fallback_path.write_text(fallback_content, encoding="utf-8")
+
+                doc = RFPDocument(
+                    opportunity_id=opp.id,
+                    filename=fallback_filename,
+                    original_url=rfp_url,
+                    local_path=str(fallback_path),
+                    file_size_bytes=len(fallback_content.encode("utf-8")),
+                    mime_type="text/plain",
+                    downloaded=True,
+                )
+                db.add(doc)
+                result_doc = {
+                    "filename": fallback_filename,
+                    "local_path": str(fallback_path),
+                    "size_bytes": len(fallback_content.encode("utf-8")),
+                    "fallback_used": True,
+                }
+
+            opp.documents_downloaded = True
+            await db.commit()
+            await db.refresh(opp)
+
+            return {
+                "opportunity_id": str(opp.id),
+                "manual_opportunity_id": opp.opportunity_id,
+                "downloaded_filename": result_doc.get("filename"),
+            }
+
     async def _download_document(
         self,
         client: httpx.AsyncClient,
@@ -295,10 +346,10 @@ class CrawlerService:
         db,
     ) -> Optional[Dict]:
         """Download a single document and save to disk."""
-        filename = url.split("/")[-1].split("?")[0] or "document.pdf"
+        filename = url.split("/")[-1].split("?")[0] or "document"
         filename = "".join(c for c in filename if c.isalnum() or c in "._-")[:100]
         if not filename:
-            filename = "rfp_document.pdf"
+            filename = "rfp_document"
 
         opp_dir = self.download_dir / str(opportunity_id)
         opp_dir.mkdir(parents=True, exist_ok=True)
@@ -317,6 +368,20 @@ class CrawlerService:
                 f.write(content)
 
             mime_type = resp.headers.get("content-type", "application/octet-stream").split(";")[0]
+
+            if "." not in filename:
+                ext_map = {
+                    "application/pdf": ".pdf",
+                    "text/html": ".html",
+                    "text/plain": ".txt",
+                    "application/msword": ".doc",
+                    "application/vnd.openxmlformats-officedocument.wordprocessingml.document": ".docx",
+                }
+                ext = ext_map.get(mime_type, ".bin")
+                renamed_path = local_path.with_name(f"{filename}{ext}")
+                os.replace(local_path, renamed_path)
+                local_path = renamed_path
+                filename = local_path.name
 
             # Create document record
             doc = RFPDocument(
@@ -377,120 +442,3 @@ class CrawlerService:
         except (ValueError, TypeError):
             return None
 
-    def _get_mock_opportunities(
-        self, source: str = "sam_gov", count: int = 5
-    ) -> List[Dict[str, Any]]:
-        """
-        Return realistic mock procurement opportunities for demo/testing.
-        Used when live APIs are unavailable.
-        """
-        from datetime import timedelta
-        now = datetime.now(timezone.utc)
-        base_opps = [
-            {
-                "noticeId": f"MOCK-{source.upper()}-AI-2025-001",
-                "title": "Artificial Intelligence and Machine Learning Platform for Federal Analytics",
-                "departmentName": "Department of Energy",
-                "subtierName": "Office of Science",
-                "type": "o",
-                "postedDate": (now - timedelta(days=2)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "responseDeadLine": (now + timedelta(days=45)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "naicsCode": "541511",
-                "description": (
-                    "The Department of Energy is seeking proposals for an AI/ML platform "
-                    "to support advanced analytics, predictive modeling, and data-driven "
-                    "decision making across scientific programs. Requirements include "
-                    "FedRAMP Moderate authorization, NIST SP 800-53 compliance, and "
-                    "integration with existing cloud infrastructure. The platform must "
-                    "support natural language processing, computer vision, and time-series "
-                    "analytics. Cloud-native architecture on AWS GovCloud or Azure Government "
-                    "is required."
-                ),
-                "estimatedValue": 8500000,
-                "typeOfSetAsideDescription": "Small Business",
-                "uiLink": "https://sam.gov/opp/mock-001",
-            },
-            {
-                "noticeId": f"MOCK-{source.upper()}-CYBER-2025-002",
-                "title": "Zero Trust Architecture and Cybersecurity Operations Center",
-                "departmentName": "Department of Homeland Security",
-                "subtierName": "Cybersecurity and Infrastructure Security Agency",
-                "type": "o",
-                "postedDate": (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "responseDeadLine": (now + timedelta(days=30)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "naicsCode": "541512",
-                "description": (
-                    "CISA seeks a contractor to design, implement, and operate a Zero Trust "
-                    "Architecture (ZTA) and 24/7 Security Operations Center (SOC). Contractor "
-                    "must hold active CMMC Level 3 certification and demonstrate experience "
-                    "with NIST SP 800-207 Zero Trust implementation. Required services include "
-                    "SIEM deployment, threat intelligence integration, incident response, and "
-                    "continuous monitoring. FedRAMP High authorization required for all cloud "
-                    "components."
-                ),
-                "estimatedValue": 15000000,
-                "typeOfSetAsideDescription": "None",
-                "uiLink": "https://sam.gov/opp/mock-002",
-            },
-            {
-                "noticeId": f"MOCK-{source.upper()}-CLOUD-2025-003",
-                "title": "Cloud Migration and Digital Transformation Services",
-                "departmentName": "General Services Administration",
-                "subtierName": "Federal Acquisition Service",
-                "type": "o",
-                "postedDate": (now - timedelta(days=3)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "responseDeadLine": (now + timedelta(days=60)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "naicsCode": "541519",
-                "description": (
-                    "GSA requires cloud migration services for legacy applications to "
-                    "AWS GovCloud. Services include application assessment, containerization, "
-                    "DevSecOps pipeline setup, and hybrid cloud architecture design. "
-                    "Contractor must be FedRAMP authorized and demonstrate 3+ years experience "
-                    "migrating government workloads. Agile project management methodology required."
-                ),
-                "estimatedValue": 5200000,
-                "typeOfSetAsideDescription": "8(a)",
-                "uiLink": "https://sam.gov/opp/mock-003",
-            },
-            {
-                "noticeId": f"MOCK-{source.upper()}-DATA-2025-004",
-                "title": "Data Analytics and Business Intelligence Platform IDIQ",
-                "departmentName": "Department of Health and Human Services",
-                "subtierName": "Centers for Medicare and Medicaid Services",
-                "type": "i",
-                "postedDate": (now - timedelta(days=5)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "responseDeadLine": (now + timedelta(days=21)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "naicsCode": "518210",
-                "description": (
-                    "CMS seeks data analytics and BI platform services under IDIQ contract "
-                    "vehicle. Requirements include enterprise data lake architecture, real-time "
-                    "dashboards, predictive analytics, and HIPAA compliance. Experience with "
-                    "healthcare data standards (HL7, FHIR) required. AWS, Azure, or Google "
-                    "Cloud platforms acceptable with FedRAMP Moderate authorization."
-                ),
-                "estimatedValue": 25000000,
-                "typeOfSetAsideDescription": "SDVOSB",
-                "uiLink": "https://sam.gov/opp/mock-004",
-            },
-            {
-                "noticeId": f"MOCK-{source.upper()}-GOVTECH-2025-005",
-                "title": "Digital Services and Citizen Experience Platform",
-                "departmentName": "Department of Veterans Affairs",
-                "subtierName": "Veterans Benefits Administration",
-                "type": "o",
-                "postedDate": (now - timedelta(days=1)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "responseDeadLine": (now + timedelta(days=35)).strftime("%Y-%m-%dT%H:%M:%S"),
-                "naicsCode": "541511",
-                "description": (
-                    "VA seeks a contractor to modernize the veteran-facing benefits portal "
-                    "with a focus on accessibility (WCAG 2.1 AA), mobile-first design, and "
-                    "seamless integration with VA backend systems. Human-centered design (HCD) "
-                    "methodology required. Technology stack must be open-source where possible. "
-                    "ATO required under FISMA. Experience with VA.gov design system preferred."
-                ),
-                "estimatedValue": 3800000,
-                "typeOfSetAsideDescription": "Service-Disabled Veteran-Owned Small Business",
-                "uiLink": "https://sam.gov/opp/mock-005",
-            },
-        ]
-        return base_opps[:count]

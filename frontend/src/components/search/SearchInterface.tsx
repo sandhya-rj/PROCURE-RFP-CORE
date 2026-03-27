@@ -243,6 +243,9 @@ function SearchResultCard({
 }) {
   const highlights = item._highlights as Record<string, string[]> | undefined;
   const domain = item.domain as string | undefined;
+  const recommendation = typeof item.recommendation === 'string' ? item.recommendation : '';
+  const procurementType = typeof item.procurement_type === 'string' ? item.procurement_type : '';
+  const status = typeof item.status === 'string' ? item.status : '';
 
   return (
     <Link href={`/rfps/${item.id}`} className="block bg-white rounded-xl border border-gray-200 p-5 hover:border-blue-200 hover:shadow-sm transition-all">
@@ -266,8 +269,8 @@ function SearchResultCard({
               {(item.relevance_score as number).toFixed(1)} / 10
             </span>
           )}
-          {item.recommendation && (
-            <span className="text-xs text-gray-500">{item.recommendation as string}</span>
+          {recommendation && (
+            <span className="text-xs text-gray-500">{recommendation}</span>
           )}
         </div>
       </div>
@@ -287,16 +290,16 @@ function SearchResultCard({
             {domain}
           </span>
         )}
-        {item.procurement_type && (
+        {procurementType && (
           <span className="text-xs px-2 py-0.5 rounded-full bg-blue-50 text-blue-600">
-            {item.procurement_type as string}
+            {procurementType}
           </span>
         )}
-        {item.status && (
+        {status && (
           <span className={`text-xs px-2 py-0.5 rounded-full ${
-            item.status === 'ACTIVE' ? 'bg-green-50 text-green-600' : 'bg-gray-100 text-gray-500'
+            status === 'ACTIVE' ? 'bg-green-50 text-green-600' : 'bg-gray-100 text-gray-500'
           }`}>
-            {item.status as string}
+            {status}
           </span>
         )}
         {item.estimated_value != null && (

@@ -1,22 +1,31 @@
 import type { Metadata } from 'next';
-import { Inter } from 'next/font/google';
+import { IBM_Plex_Mono, Sora } from 'next/font/google';
 import './globals.css';
-import AppShell from '@/components/ui/AppShell';
 import QueryProvider from '@/components/ui/QueryProvider';
 
-const inter = Inter({ subsets: ['latin'] });
+const sora = Sora({
+  subsets: ['latin'],
+  variable: '--font-display',
+  weight: ['400', '500', '600', '700'],
+});
+
+const plexMono = IBM_Plex_Mono({
+  subsets: ['latin'],
+  variable: '--font-body',
+  weight: ['400', '500', '600'],
+});
 
 export const metadata: Metadata = {
-  title: 'GovProcure AI Platform',
-  description: 'Autonomous Government Procurement Intelligence — AI-powered contract discovery, analysis, and proposal generation',
+  title: 'RFP OS CORE',
+  description: 'Elite intelligence console for AI-powered government procurement decisions.',
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en">
-      <body className={inter.className}>
+      <body className={`${sora.variable} ${plexMono.variable}`}>
         <QueryProvider>
-          <AppShell>{children}</AppShell>
+          {children}
         </QueryProvider>
       </body>
     </html>

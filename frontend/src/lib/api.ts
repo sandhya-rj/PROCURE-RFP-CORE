@@ -1,5 +1,11 @@
 import apiClient from './api-client';
 import type {
+  AgentRunRequest,
+  AgentRunResponse,
+  DemoAnalyzeUrlRequest,
+  DemoAnalyzeUrlResponse,
+  PrioritizeRFPsRequest,
+  PrioritizeRFPsResponse,
   RFPOpportunity,
   RFPOpportunitySummary,
   PaginatedResponse,
@@ -46,6 +52,16 @@ export const rfpApi = {
   recommendations: (params?: { limit?: number; min_score?: number; domain?: string }) =>
     apiClient
       .get<RecommendationsResponse>('/api/rfps/recommendations', { params })
+      .then((r) => r.data),
+
+  demoAnalyzeUrl: (payload: DemoAnalyzeUrlRequest) =>
+    apiClient
+      .post<DemoAnalyzeUrlResponse>('/api/rfps/demo/analyze-url', payload)
+      .then((r) => r.data),
+
+  prioritize: (payload: PrioritizeRFPsRequest) =>
+    apiClient
+      .post<PrioritizeRFPsResponse>('/api/rfps/prioritize', payload)
       .then((r) => r.data),
 };
 
@@ -101,4 +117,13 @@ export const taskApi = {
 
 export const systemApi = {
   health: () => apiClient.get<SystemHealth>('/api/health/full').then((r) => r.data),
+};
+
+// ── Agent ─────────────────────────────────────────────────────────────────────
+
+export const agentApi = {
+  run: (payload: AgentRunRequest) =>
+    apiClient.post<AgentRunResponse>('/api/agent/run', payload).then((r) => r.data),
+  runAgent: (payload: AgentRunRequest) =>
+    apiClient.post<AgentRunResponse>('/api/agent/run', payload).then((r) => r.data),
 };

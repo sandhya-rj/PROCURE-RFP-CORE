@@ -87,7 +87,7 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
 async def init_db() -> None:
     """Create all database tables from SQLAlchemy models."""
     # Import all models to register them
-    from backend.models import rfp, analysis, proposal  # noqa: F401
+    from backend.models import rfp, analysis, proposal, company  # noqa: F401
 
     engine = get_engine()
     _configure_session_factory()
@@ -131,7 +131,7 @@ async def get_db_session() -> AsyncGenerator[AsyncSession, None]:
 async def init_db() -> None:
     """Create all database tables from SQLAlchemy models."""
     # Import all models to register them
-    from backend.models import rfp, analysis, proposal  # noqa: F401
+    from backend.models import rfp, analysis, proposal, company  # noqa: F401
 
     engine = get_engine()
     _configure_session_factory()

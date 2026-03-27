@@ -4,7 +4,9 @@ Structured logging configuration using Python logging with JSON output support.
 
 import logging
 import logging.config
+import os
 import sys
+from pathlib import Path
 from typing import Optional
 
 from backend.core.config import settings
@@ -28,6 +30,29 @@ def setup_logging(log_level: Optional[str] = None) -> None:
     logging.getLogger("sqlalchemy.engine").setLevel(
         logging.DEBUG if settings.DEBUG else logging.WARNING
     )
+
+    # Prefer explicit LOG_DIR, then container path, then local repo logs path.
+    configured_log_dir = os.getenv("LOG_DIR", "").strip()
+    local_default_log_dir = Path(__file__).resolve().parents[2] / "logs"
+    log_dir_candidates = [
+        configured_log_dir,
+        "/app/logs",
+        str(local_default_log_dir),
+    ]
+
+    log_dir = None
+    for candidate in log_dir_candidates:
+        if not candidate:
+            continue
+        try:
+            os.makedirs(candidate, exist_ok=True)
+            if os.access(candidate, os.W_OK):
+                log_dir = candidate
+                break
+        except OSError:
+            continue
+
+    log_file = os.path.join(log_dir, "govprocure.log") if log_dir else str(local_default_log_dir / "govprocure.log")
 
     config = {
         "version": 1,
@@ -56,7 +81,7 @@ def setup_logging(log_level: Optional[str] = None) -> None:
             },
             "file": {
                 "class": "logging.handlers.RotatingFileHandler",
-                "filename": "/app/logs/govprocure.log",
+                "filename": log_file,
                 "maxBytes": 10_485_760,  # 10 MB
                 "backupCount": 5,
                 "formatter": "detailed",
@@ -98,9 +123,7 @@ def setup_logging(log_level: Optional[str] = None) -> None:
     }
 
     # Add file handler in production
-    if not settings.DEBUG:
-        import os
-        os.makedirs("/app/logs", exist_ok=True)
+    if not settings.DEBUG and log_dir:
         config["root"]["handlers"].append("file")
         config["loggers"]["backend"]["handlers"].append("file")
 

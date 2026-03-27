@@ -166,6 +166,103 @@ export interface RecommendationsResponse {
   generated_at: string;
 }
 
+export interface DemoAnalyzeUrlRequest {
+  rfp_url: string;
+  title?: string;
+  agency?: string;
+  description?: string;
+  company_domain?: string;
+  company_size_tier?: 'small' | 'medium' | 'large';
+}
+
+export interface DemoAnalyzeUrlResponse {
+  rfp_id: string;
+  source_url: string;
+  summary: string;
+  key_requirements: string[];
+  recommendation: string;
+  bid_decision: string;
+  match_score: number;
+  win_probability: number;
+  confidence?: number;
+  roi_score?: number;
+  priority_rank?: number;
+  effort_hours?: string;
+  hard_blockers?: string[];
+  soft_blockers?: string[];
+  rejection_reasons?: string[];
+  estimated_effort?: Record<string, unknown>;
+  strategy?: string;
+}
+
+export interface TeamMemberInput {
+  role: 'engineer' | 'proposal_writer' | 'compliance_specialist';
+  availability_hours_per_week: number;
+  specializations: string[];
+}
+
+export interface PrioritizeRFPsRequest {
+  rfp_ids: string[];
+  company_domain?: string;
+  company_size_tier?: 'small' | 'medium' | 'large';
+  number_of_bids_team_can_handle?: number;
+  number_of_engineers?: number;
+  number_of_proposal_writers?: number;
+  number_of_compliance_specialists?: number;
+  planning_horizon_weeks?: number;
+  team_members?: TeamMemberInput[];
+}
+
+export interface PrioritizedOpportunity {
+  rfp_id: string;
+  title: string;
+  agency: string;
+  decision: 'BID' | 'NO_BID' | 'CONDITIONAL_BID' | string;
+  win_probability: number;
+  effort_hours: string;
+  roi_score: number;
+  strategic_score: number;
+  priority_rank: number;
+  focus: boolean;
+  why_selected: string[];
+  why_not_others: string[];
+  next_steps: string[];
+  compliance_steps: string[];
+  proposal_sections: string[];
+  agency_interaction_steps: string[];
+  estimated_timeline: string;
+  team_required: Record<string, number>;
+  timeline_weeks: Record<string, number>;
+  extraction_reliability: number;
+  fallback_usage: number;
+  confidence: number;
+  recommendation: string;
+  match_score: number;
+  priority_score: number;
+  risk_level: string;
+  hard_blockers: string[];
+  soft_blockers: string[];
+}
+
+export interface RecommendedFocusItem {
+  rfp_id: string;
+  title: string;
+  priority_rank: number;
+  recommendation: string;
+}
+
+export interface PrioritizeRFPsResponse {
+  total: number;
+  capacity: number;
+  focus_mode_recommendation: string;
+  ignored_count: number;
+  portfolio_feasibility: Record<string, unknown>;
+  conflict_report: Record<string, unknown>;
+  adjusted_feasible_portfolio: string[];
+  top_opportunities: PrioritizedOpportunity[];
+  recommended_focus_list: RecommendedFocusItem[];
+}
+
 export interface SearchFacets {
   domains: Record<string, number>;
   agencies: Record<string, number>;
@@ -257,4 +354,48 @@ export interface SystemHealth {
     celery?: ServiceHealth;
     ollama?: ServiceHealth;
   };
+}
+
+// ── Agent ─────────────────────────────────────────────────────────────────────
+
+export interface AgentRunRequest {
+  query: string;
+  company_domain?: string;
+  company_description?: string;
+  skill_id?: string;
+}
+
+export interface AgentContact {
+  name: string;
+  email: string;
+  priority: 'HIGH' | 'MEDIUM' | 'LOW' | string;
+}
+
+export interface AgentOpportunity {
+  id: string;
+  title: string;
+  agency: string;
+  match_score: number;
+  decision: 'BID' | 'REVIEW' | 'SKIP' | string;
+  confidence_score: number;
+  uncertainty_reason: string;
+  win_probability: number;
+  complexity: 'EASY' | 'MODERATE' | 'HARD' | string;
+  summary: string;
+  why: string[];
+  risks: string[];
+  requirements: string[];
+  contact: AgentContact;
+  next_steps: string[];
+  suggested_email: string;
+}
+
+export interface AgentRunResponse {
+  message?: string;
+  query?: string;
+  company_profile?: Record<string, unknown>;
+  opportunities?: AgentOpportunity[];
+  pipeline?: Record<string, unknown>;
+  skill_id?: string;
+  skill_output?: unknown;
 }

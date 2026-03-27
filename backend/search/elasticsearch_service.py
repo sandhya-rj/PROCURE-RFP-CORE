@@ -4,6 +4,7 @@ full-text search with faceted filtering.
 """
 
 import logging
+import copy
 from datetime import datetime
 from typing import Any, Dict, List, Optional
 from uuid import UUID
@@ -118,6 +119,31 @@ RFP_INDEX_MAPPING = {
 }
 
 
+def _safe_fallback_index_mapping() -> Dict[str, Any]:
+    """Minimal mapping fallback used when advanced analyzer settings are rejected by ES."""
+    mappings = copy.deepcopy(RFP_INDEX_MAPPING.get("mappings", {}))
+
+    def _strip_analyzers(node: Any) -> None:
+        if isinstance(node, dict):
+            node.pop("analyzer", None)
+            node.pop("search_analyzer", None)
+            for value in node.values():
+                _strip_analyzers(value)
+        elif isinstance(node, list):
+            for item in node:
+                _strip_analyzers(item)
+
+    _strip_analyzers(mappings)
+
+    return {
+        "settings": {
+            "number_of_shards": 1,
+            "number_of_replicas": 0,
+        },
+        "mappings": mappings,
+    }
+
+
 class ElasticsearchService:
     """
     Full-featured Elasticsearch service for procurement search.
@@ -153,10 +179,20 @@ class ElasticsearchService:
         try:
             exists = await self.client.indices.exists(index=self.index)
             if not exists:
-                await self.client.indices.create(
-                    index=self.index,
-                    body=RFP_INDEX_MAPPING,
-                )
+                try:
+                    await self.client.indices.create(
+                        index=self.index,
+                        body=RFP_INDEX_MAPPING,
+                    )
+                except Exception as create_error:
+                    logger.warning(
+                        "Primary ES mapping rejected; retrying with fallback mapping: %s",
+                        create_error,
+                    )
+                    await self.client.indices.create(
+                        index=self.index,
+                        body=_safe_fallback_index_mapping(),
+                    )
                 logger.info("Elasticsearch index created: %s", self.index)
             else:
                 logger.debug("Elasticsearch index already exists: %s", self.index)

@@ -1,5 +1,5 @@
-import DashboardOverview from '../components/dashboard/DashboardOverview';
+import IntelligenceConsole from '@/components/intelligence/IntelligenceConsole';
 
 export default function HomePage() {
-  return <DashboardOverview />;
+  return <IntelligenceConsole />;
 }

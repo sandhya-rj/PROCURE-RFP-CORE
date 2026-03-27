@@ -82,18 +82,39 @@ class ContractIntelligenceEngine:
                 "description": opp.description,
                 "submission_deadline": opp.submission_deadline,
             }
-
-            fallback_text = self._build_fallback_text(opp)
+            context_text, document_fallback_used = await self._build_resilient_context_text(db, opp)
+            reliability = {
+                "document_fallback_used": document_fallback_used,
+                "llm_fallback_used": False,
+                "vector_fallback_used": False,
+            }
 
             try:
                 ai_result = await self.analysis_agent.analyze_opportunity(
                     opportunity_id=opportunity_id,
-                    document_text=fallback_text,
+                    document_text=context_text,
                     opportunity_metadata=metadata,
                 )
             except Exception as e:
                 logger.warning("AI analysis failed for %s: %s — using rule-based scoring", opportunity_id, e)
-                ai_result = {}
+                ai_result = self._build_rule_based_ai_fallback(opp, context_text)
+                reliability["llm_fallback_used"] = True
+
+            if not isinstance(ai_result, dict):
+                ai_result = self._build_rule_based_ai_fallback(opp, context_text)
+                reliability["llm_fallback_used"] = True
+
+            ai_result.setdefault("contract_summary", self._build_fallback_text(opp))
+            ai_result.setdefault("technical_requirements", [])
+            ai_result.setdefault("compliance_standards", [])
+            ai_result.setdefault("evaluation_criteria", [])
+            ai_result.setdefault("deliverables", [])
+            ai_result.setdefault("key_dates", {})
+            ai_result.setdefault("contract_domain", "Other")
+            ai_result.setdefault("domain_confidence", 0.5)
+            ai_result.setdefault("scoring_rationale", "Deterministic fallback scoring pathway used")
+            reliability["vector_fallback_used"] = bool(ai_result.get("vector_fallback_used", False))
+            ai_result["reliability"] = reliability
 
             # Apply rule-based scoring overlay
             rule_scores = self._compute_rule_based_scores(opp, ai_result)
@@ -131,6 +152,64 @@ class ContractIntelligenceEngine:
             await db.refresh(analysis)
 
             return self._format_score_result(opp, analysis)
+
+    async def _build_resilient_context_text(self, db: AsyncSession, opp: RFPOpportunity) -> Tuple[str, bool]:
+        """Use extracted document text when available, otherwise metadata fallback text."""
+        from backend.models.rfp import RFPDocument
+
+        stmt = (
+            select(RFPDocument)
+            .where(RFPDocument.opportunity_id == opp.id)
+            .order_by(RFPDocument.created_at.asc())
+            .limit(5)
+        )
+        result = await db.execute(stmt)
+        docs = result.scalars().all()
+
+        text_parts: List[str] = []
+        for doc in docs:
+            raw = (doc.raw_text or "").strip()
+            if raw:
+                text_parts.append(raw[:6000])
+
+        if text_parts:
+            return "\n\n".join(text_parts), False
+        return self._build_fallback_text(opp), True
+
+    def _build_rule_based_ai_fallback(self, opp: RFPOpportunity, context_text: str) -> Dict[str, Any]:
+        """Provide deterministic analysis payload when LLM path is unavailable."""
+        title = (opp.title or "").lower()
+        desc = (opp.description or "").lower()
+        text = f"{title} {desc} {context_text.lower()}"
+
+        technical_requirements = []
+        for keyword in ["cloud", "cyber", "data", "integration", "api", "kubernetes", "security"]:
+            if keyword in text:
+                technical_requirements.append(keyword)
+
+        compliance = []
+        for keyword in ["far", "dfars", "fedramp", "cmmc", "nist", "hipaa", "soc"]:
+            if keyword in text:
+                compliance.append(keyword.upper())
+
+        domain = "Other"
+        if any(k in text for k in ["defense", "dod", "cmmc", "dfars"]):
+            domain = "Defense"
+        elif any(k in text for k in ["it", "cloud", "software", "digital"]):
+            domain = "IT"
+
+        return {
+            "contract_summary": self._build_fallback_text(opp),
+            "technical_requirements": technical_requirements,
+            "compliance_standards": compliance,
+            "evaluation_criteria": ["Technical approach", "Management plan", "Price"],
+            "deliverables": ["Proposal volumes", "Compliance matrix"],
+            "key_dates": {},
+            "contract_domain": domain,
+            "domain_confidence": 0.45,
+            "scoring_rationale": "Rule-based fallback analysis generated due AI/vector unavailability",
+            "vector_fallback_used": True,
+        }
 
     def _compute_rule_based_scores(
         self,
@@ -334,6 +413,14 @@ class ContractIntelligenceEngine:
         recommendation: str,
     ) -> RFPAnalysis:
         """Save or update analysis record in database."""
+        def _coerce_float(value: Any) -> float | None:
+            try:
+                if value is None:
+                    return None
+                return float(value)
+            except (TypeError, ValueError):
+                return None
+
         # Remove existing
         existing_stmt = select(RFPAnalysis).where(
             RFPAnalysis.opportunity_id == opportunity.id
@@ -354,15 +441,15 @@ class ContractIntelligenceEngine:
             deliverables=ai_result.get("deliverables", []),
             key_dates=ai_result.get("key_dates", {}),
             contract_domain=ai_result.get("contract_domain"),
-            domain_confidence=ai_result.get("domain_confidence"),
-            service_alignment_score=final_scores.get("service_alignment_score"),
-            compliance_score=final_scores.get("compliance_score"),
-            value_score=final_scores.get("value_score"),
-            deadline_score=final_scores.get("deadline_score"),
-            overall_relevance_score=final_scores.get("overall_relevance_score"),
+            domain_confidence=_coerce_float(ai_result.get("domain_confidence")),
+            service_alignment_score=_coerce_float(final_scores.get("service_alignment_score")),
+            compliance_score=_coerce_float(final_scores.get("compliance_score")),
+            value_score=_coerce_float(final_scores.get("value_score")),
+            deadline_score=_coerce_float(final_scores.get("deadline_score")),
+            overall_relevance_score=_coerce_float(final_scores.get("overall_relevance_score")),
             recommendation=recommendation,
             scoring_rationale=ai_result.get("scoring_rationale"),
-            analysis_duration_seconds=ai_result.get("analysis_duration_seconds"),
+            analysis_duration_seconds=_coerce_float(ai_result.get("analysis_duration_seconds")),
             raw_analysis_json={**ai_result, **final_scores},
         )
         db.add(analysis)

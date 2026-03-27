@@ -1,0 +1,30 @@
+{
+  "default": {
+    "capability_match": 0.3,
+    "compliance_requirements": 0.25,
+    "contract_size_fit": 0.15,
+    "technical_complexity_fit": 0.15,
+    "timeline_feasibility": 0.15
+  },
+  "defense": {
+    "capability_match": 0.3,
+    "compliance_requirements": 0.5,
+    "contract_size_fit": 0.05,
+    "technical_complexity_fit": 0.1,
+    "timeline_feasibility": 0.05
+  },
+  "it_services": {
+    "capability_match": 0.4,
+    "compliance_requirements": 0.15,
+    "contract_size_fit": 0.3,
+    "technical_complexity_fit": 0.05,
+    "timeline_feasibility": 0.1
+  },
+  "government_digital": {
+    "capability_match": 0.35,
+    "compliance_requirements": 0.2,
+    "contract_size_fit": 0.15,
+    "technical_complexity_fit": 0.1,
+    "timeline_feasibility": 0.2
+  }
+}

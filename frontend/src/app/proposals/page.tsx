@@ -202,7 +202,7 @@ export default function ProposalsPage() {
                       <ProposalSection
                         key={key}
                         label={label}
-                        content={(selected as Record<string, unknown>)[key] as string | undefined}
+                        content={typeof selected[key] === 'string' ? selected[key] : undefined}
                       />
                     ) : null
                   )}

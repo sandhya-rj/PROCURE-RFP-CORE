@@ -103,8 +103,25 @@ class DocumentProcessingService:
         page_count = extraction_result.get("page_count", 0)
 
         if not raw_text.strip():
-            logger.warning("No text extracted from %s", doc.filename)
-            return []
+            logger.warning("No text extracted from %s; using metadata fallback", doc.filename)
+            fallback_text = self._build_document_fallback_text(doc)
+            doc.raw_text = fallback_text[:65535]
+            doc.page_count = 1
+
+            import uuid
+            fallback_chunk = AnalysisChunk(
+                opportunity_id=doc.opportunity_id,
+                document_id=doc.id,
+                content=fallback_text,
+                section_type="metadata_fallback",
+                chunk_index=0,
+                char_count=len(fallback_text),
+                token_estimate=max(1, len(fallback_text) // 4),
+                chroma_id=str(uuid.uuid4()),
+                embedding_model=settings.OLLAMA_EMBED_MODEL,
+            )
+            db.add(fallback_chunk)
+            return [fallback_chunk]
 
         doc.raw_text = raw_text[:65535]  # DB text field limit guard
         doc.page_count = page_count
@@ -149,3 +166,15 @@ class DocumentProcessingService:
             doc.filename, page_count, len(chunk_objects)
         )
         return chunk_objects
+
+    @staticmethod
+    def _build_document_fallback_text(doc: RFPDocument) -> str:
+        lines = [
+            "Document extraction fallback summary",
+            f"Filename: {doc.filename}",
+            f"Source URL: {doc.original_url or 'unknown'}",
+            "Extraction pipeline did not recover raw text; this fallback preserves document traceability.",
+        ]
+        if doc.mime_type:
+            lines.append(f"MIME Type: {doc.mime_type}")
+        return "\n".join(lines)

@@ -138,6 +138,50 @@ class VectorStoreService:
 
         except Exception as e:
             logger.warning("ChromaDB query failed: %s", e)
+            return self._keyword_fallback_search(query=query, n_results=n_results, opportunity_id=opportunity_id)
+
+    def _keyword_fallback_search(
+        self,
+        query: str,
+        n_results: int,
+        opportunity_id: Optional[str] = None,
+    ) -> List[Dict[str, Any]]:
+        """Deterministic fallback when semantic query path is unavailable."""
+        try:
+            where_filter = {"opportunity_id": {"$eq": opportunity_id}} if opportunity_id else None
+            kwargs: Dict[str, Any] = {"include": ["documents", "metadatas"]}
+            if where_filter:
+                kwargs["where"] = where_filter
+
+            results = self.collection.get(**kwargs)
+            docs = results.get("documents", []) or []
+            metas = results.get("metadatas", []) or []
+
+            q_tokens = [t.lower() for t in query.split() if t.strip()]
+            scored: List[Dict[str, Any]] = []
+
+            for i, doc in enumerate(docs):
+                text = str(doc or "")
+                if not text:
+                    continue
+                lower_text = text.lower()
+                token_hits = sum(1 for t in q_tokens if t in lower_text)
+                if token_hits <= 0:
+                    continue
+                score = token_hits / max(1, len(q_tokens))
+                scored.append(
+                    {
+                        "content": text,
+                        "metadata": (metas[i] if i < len(metas) else {}) or {},
+                        "distance": round(1.0 - score, 4),
+                        "similarity": round(score, 4),
+                    }
+                )
+
+            scored.sort(key=lambda x: x["similarity"], reverse=True)
+            return scored[: max(1, n_results)]
+        except Exception as inner:
+            logger.warning("Vector keyword fallback failed: %s", inner)
             return []
 
     def delete_opportunity_chunks(self, opportunity_id: str) -> int:

@@ -10,7 +10,7 @@ from typing import AsyncGenerator
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
-from fastapi.responses import JSONResponse
+from fastapi.responses import JSONResponse, RedirectResponse
 
 from backend.core.config import settings
 from backend.core.exceptions import register_exception_handlers
@@ -89,13 +89,22 @@ def create_app() -> FastAPI:
     register_exception_handlers(app)
 
     # ── Routers ───────────────────────────────────────────────────────────────
-    from backend.api.routes import rfp_routes, search_routes, proposal_routes, system_routes, task_routes
+    from backend.api.routes import agent_routes, rfp_routes, search_routes, proposal_routes, system_routes, task_routes
 
     app.include_router(system_routes.router,   prefix="/api",      tags=["System"])
+    app.include_router(agent_routes.router,    prefix="/api/agent", tags=["Agent"])
     app.include_router(rfp_routes.router,      prefix="/api/rfps", tags=["RFPs"])
     app.include_router(search_routes.router,   prefix="/api/rfps", tags=["Search"])
     app.include_router(proposal_routes.router, prefix="/api",      tags=["Proposals"])
     app.include_router(task_routes.router,     prefix="/api/tasks",tags=["Tasks"])
+
+    @app.get("/docs", include_in_schema=False)
+    async def docs_redirect():
+        return RedirectResponse(url="/api/docs")
+
+    @app.get("/redoc", include_in_schema=False)
+    async def redoc_redirect():
+        return RedirectResponse(url="/api/redoc")
 
     return app
 

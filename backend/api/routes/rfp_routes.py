@@ -11,8 +11,10 @@ from sqlalchemy import desc, func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import selectinload
 
+from backend.core.config import settings
 from backend.core.exceptions import RFPNotFoundException
 from backend.database.session import get_db_session
+from backend.models.company import CompanyProfile, DecisionFeedback, OpportunityContact
 from backend.models.rfp import (
     ContractDomain, CrawlSource, OpportunityStatus,
     ProcurementType, RFPOpportunity,
@@ -20,8 +22,14 @@ from backend.models.rfp import (
 from backend.models.proposal import ProposalDraft
 from backend.schemas.rfp_schemas import (
     AnalyzeRFPRequest,
+    DemoAnalyzeUrlRequest,
+    DemoAnalyzeUrlResponse,
+    DecisionFeedbackUpdateRequest,
+    DecisionFeedbackUpdateResponse,
     GenerateProposalRequest,
     PaginatedRFPResponse,
+    PrioritizeRFPsRequest,
+    PrioritizeRFPsResponse,
     RecommendationsResponse,
     RFPOpportunityCreate,
     RFPOpportunityResponse,
@@ -33,6 +41,36 @@ from backend.schemas.proposal_schemas import ProposalDraftResponse
 
 logger = logging.getLogger(__name__)
 router = APIRouter()
+
+
+async def _index_vectors_sync(opportunity_id: UUID, db: AsyncSession) -> int:
+    """Index analysis chunks in Chroma synchronously for deterministic demo flow."""
+    from backend.agents.vector_store import VectorStoreService
+    from backend.models.analysis import AnalysisChunk
+
+    stmt = select(AnalysisChunk).where(AnalysisChunk.opportunity_id == opportunity_id)
+    result = await db.execute(stmt)
+    chunks = result.scalars().all()
+
+    if not chunks:
+        return 0
+
+    vs = VectorStoreService()
+    payload = [
+        {
+            "chunk_id": c.chroma_id,
+            "content": c.content,
+            "metadata": {
+                "opportunity_id": str(c.opportunity_id),
+                "document_id": str(c.document_id) if c.document_id else None,
+                "section_type": c.section_type or "general",
+                "chunk_index": c.chunk_index,
+            },
+        }
+        for c in chunks
+        if c.chroma_id and c.content
+    ]
+    return vs.add_chunks(payload)
 
 
 # ─── GET /rfps ───────────────────────────────────────────────────────────────
@@ -140,6 +178,498 @@ async def get_recommendations(
         total=len(opps),
         items=[RFPOpportunitySummary.model_validate(o) for o in opps],
         generated_at=datetime.now(timezone.utc),
+    )
+
+
+@router.post(
+    "/demo/analyze-url",
+    response_model=DemoAnalyzeUrlResponse,
+    summary="Demo path: ingest and analyze one RFP URL end-to-end",
+)
+async def demo_analyze_url(
+    request: DemoAnalyzeUrlRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    """
+    Deterministic end-to-end path for demo validation:
+    fetch URL -> create opportunity -> extract/chunk -> index vectors -> analyze -> return decision output.
+    """
+    from backend.services.crawler_service import CrawlerService
+    from backend.services.contact_extraction_service import ContactExtractionService
+    from backend.services.company_profile_service import CompanyProfileService
+    from backend.services.decision_engine_service import BidDecisionEngine
+    from backend.services.document_service import DocumentProcessingService
+    from backend.services.feedback_service import FeedbackService
+    from backend.services.intelligence_service import ContractIntelligenceEngine
+    from backend.services.prioritization_service import PrioritizationService
+
+    crawler = CrawlerService()
+    ingest_result = await crawler.ingest_single_url_opportunity(
+        rfp_url=request.rfp_url,
+        title=request.title,
+        agency=request.agency,
+        description=request.description,
+    )
+
+    rfp_id = UUID(ingest_result["opportunity_id"])
+
+    doc_service = DocumentProcessingService()
+    processing_result = await doc_service.process_opportunity_documents(rfp_id)
+
+    indexed_chunks = await _index_vectors_sync(rfp_id, db)
+
+    engine = ContractIntelligenceEngine()
+    score_result = await engine.score_opportunity(rfp_id, force_reanalysis=True)
+
+    stmt = (
+        select(RFPOpportunity)
+        .options(
+            selectinload(RFPOpportunity.analysis),
+            selectinload(RFPOpportunity.documents),
+        )
+        .where(RFPOpportunity.id == rfp_id)
+    )
+    result = await db.execute(stmt)
+    opp = result.scalar_one_or_none()
+
+    if not opp or not opp.analysis:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Analysis did not produce persisted results",
+        )
+
+    # Deterministic contact extraction from raw document text, then merge with existing fields.
+    doc_text = "\n\n".join((d.raw_text or "") for d in (opp.documents or []))[:120000]
+    extracted_contacts = ContactExtractionService.extract_from_text(doc_text)
+    await ContactExtractionService.merge_and_persist(db, opp.id, extracted_contacts)
+    await db.commit()
+
+    # Build/refresh company profile and vector representation.
+    company_domain = request.company_domain or "example.com"
+    company_service = CompanyProfileService()
+    profile_record = await company_service.build_profile_from_domain(company_domain, db)
+    profile_dict = profile_record.profile_json or company_service.build_fallback_profile(
+        domain=company_domain,
+        services=settings.company_services_list,
+        clearances=settings.company_clearances_list,
+    )
+    profile_dict["size_tier"] = request.company_size_tier
+    await db.commit()
+
+    # Deterministic matching + decision.
+    decision_engine = BidDecisionEngine()
+    decision_payload = decision_engine.evaluate(
+        rfp={
+            "estimated_value": opp.estimated_value,
+            "submission_deadline": opp.submission_deadline,
+            "state": opp.state,
+            "place_of_performance": opp.place_of_performance,
+            "procurement_type": opp.procurement_type.value if opp.procurement_type else None,
+            "agency": opp.agency,
+            "domain": opp.domain.value if opp.domain else None,
+        },
+        analysis={
+            "technical_requirements": opp.analysis.technical_requirements or [],
+            "compliance_standards": opp.analysis.compliance_standards or [],
+            "contract_summary": opp.analysis.contract_summary or "",
+            "deliverables": opp.analysis.deliverables or [],
+        },
+        company_profile=profile_dict,
+        document_char_count=len(doc_text),
+        deliverable_count=len(opp.analysis.deliverables or []),
+    )
+
+    prioritized = PrioritizationService().rank([
+        {
+            "rfp_id": str(opp.id),
+            "title": opp.title,
+            "agency": opp.agency,
+            "domain": opp.domain.value if opp.domain else None,
+            "company_industries": profile_dict.get("industry_focus") or profile_dict.get("industries") or [],
+            **decision_payload,
+        }
+    ])
+    top_priority = (prioritized.get("top_opportunities") or [{}])[0]
+
+    # Persist final decision into analysis raw payload for auditability.
+    raw_payload = dict(opp.analysis.raw_analysis_json or {})
+    raw_payload["decision_engine"] = decision_payload
+    raw_payload["company_profile_domain"] = profile_dict.get("domain")
+    opp.analysis.raw_analysis_json = raw_payload
+
+    feedback = await FeedbackService.store_prediction(
+        db=db,
+        opportunity_id=opp.id,
+        company_domain=profile_dict.get("domain"),
+        decision=decision_payload.get("decision", "NO_BID"),
+        confidence=float(decision_payload.get("confidence", 0.0)),
+        win_probability=float(decision_payload.get("win_probability", 0.0)),
+        match_score=float(decision_payload.get("match_score", 0.0)),
+    )
+    await db.commit()
+
+    contact_stmt = select(OpportunityContact).where(OpportunityContact.opportunity_id == opp.id)
+    contact_result = await db.execute(contact_stmt)
+    contact = contact_result.scalar_one_or_none()
+
+    recommendation = top_priority.get("recommendation") or opp.analysis.recommendation or "No recommendation"
+    bid_decision = decision_payload.get("decision", "NO_BID")
+
+    profile_stmt = select(CompanyProfile).where(CompanyProfile.domain == profile_dict.get("domain"))
+    profile_result = await db.execute(profile_stmt)
+    profile = profile_result.scalar_one_or_none()
+
+    return DemoAnalyzeUrlResponse(
+        rfp_id=opp.id,
+        source_url=request.rfp_url,
+        summary=opp.analysis.contract_summary or opp.description or "Summary unavailable",
+        key_requirements=opp.analysis.technical_requirements or [],
+        organization_name=contact.organization_name if contact else extracted_contacts.get("organization_name"),
+        contacts={
+            "name": (contact.contact_name if contact else opp.primary_contact_name) or opp.primary_contact_name,
+            "email": ((contact.emails[0] if (contact and contact.emails) else None) or opp.primary_contact_email),
+            "phone": ((contact.phone_numbers[0] if (contact and contact.phone_numbers) else None) or opp.primary_contact_phone),
+        },
+        recommendation=recommendation,
+        bid_decision=bid_decision,
+        relevance_score=opp.analysis.overall_relevance_score,
+        match_score=decision_payload.get("match_score", 0.0),
+        win_probability=decision_payload.get("win_probability", 0.0),
+        effort_score=decision_payload.get("effort_score", 0.0),
+        effort_hours=decision_payload.get("effort_hours", "40-80"),
+        complexity_level=decision_payload.get("complexity_level", "medium"),
+        roi_score=decision_payload.get("roi_score", 0.0),
+        priority_rank=top_priority.get("priority_rank", 1),
+        win_probability_reasoning=decision_payload.get("win_probability_reasoning", []),
+        hard_blockers=decision_payload.get("hard_blockers", []),
+        soft_blockers=decision_payload.get("soft_blockers", []),
+        estimated_effort=decision_payload.get("estimated_effort", {}),
+        strategy=decision_payload.get("strategy", ""),
+        rejection_reasons=decision_payload.get("reasons", []),
+        feedback_id=feedback.id,
+        decision_engine=decision_payload,
+        company_profile={
+            "domain": profile.domain if profile else profile_dict.get("domain"),
+            "homepage_url": profile.homepage_url if profile else profile_dict.get("homepage_url"),
+            "services": profile.services if profile else profile_dict.get("services", []),
+            "industries": profile.industries if profile else profile_dict.get("industries", []),
+            "capabilities": profile.capabilities if profile else profile_dict.get("capabilities", []),
+            "certifications": profile.certifications if profile else profile_dict.get("certifications", []),
+            "technical_stack": profile.technical_stack if profile else profile_dict.get("technical_stack", []),
+            "industry_focus": profile.industry_focus if profile else profile_dict.get("industry_focus", []),
+            "operating_regions": profile.operating_regions if profile else profile_dict.get("operating_regions", []),
+            "accepted_contract_types": profile.accepted_contract_types if profile else profile_dict.get("accepted_contract_types", []),
+            "security_clearances": profile.security_clearances if profile else profile_dict.get("security_clearances", []),
+            "size_tier": profile.size_tier if profile else profile_dict.get("size_tier", request.company_size_tier),
+            "project_capacity_usd": profile.project_capacity_usd if profile else profile_dict.get("project_capacity_usd"),
+            "vector_ref": profile.vector_ref if profile else None,
+        },
+        processing_stats={
+            "documents_processed": processing_result.get("documents_processed", 0),
+            "chunks_created": processing_result.get("chunks", 0),
+            "chunks_indexed": indexed_chunks,
+            "scoring_recommendation": score_result.get("recommendation"),
+            "contact_confidence": (contact.extraction_confidence if contact else extracted_contacts.get("confidence", "low")),
+        },
+    )
+
+
+@router.post(
+    "/prioritize",
+    response_model=PrioritizeRFPsResponse,
+    summary="Prioritize multiple RFPs using deterministic effort, ROI, and blocker logic",
+)
+async def prioritize_rfps(
+    request: PrioritizeRFPsRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    from backend.services.company_profile_service import CompanyProfileService
+    from backend.services.decision_engine_service import BidDecisionEngine
+    from backend.services.prioritization_service import PrioritizationService
+
+    company_domain = request.company_domain or "example.com"
+    company_service = CompanyProfileService()
+    profile_record = await company_service.build_profile_from_domain(company_domain, db)
+    company_profile = profile_record.profile_json or company_service.build_fallback_profile(
+        domain=company_domain,
+        services=settings.company_services_list,
+        clearances=settings.company_clearances_list,
+    )
+    company_profile["size_tier"] = request.company_size_tier
+
+    stmt = (
+        select(RFPOpportunity)
+        .options(
+            selectinload(RFPOpportunity.analysis),
+            selectinload(RFPOpportunity.documents),
+        )
+        .where(RFPOpportunity.id.in_(request.rfp_ids))
+    )
+    result = await db.execute(stmt)
+    opportunities = result.scalars().all()
+
+    if not opportunities:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="No matching RFP opportunities found")
+
+    feedback_stmt = (
+        select(
+            DecisionFeedback.actual_outcome,
+            RFPOpportunity.agency,
+            RFPOpportunity.domain,
+        )
+        .join(RFPOpportunity, RFPOpportunity.id == DecisionFeedback.opportunity_id)
+        .where(DecisionFeedback.actual_outcome.in_(["WIN", "LOSS"]))
+    )
+    feedback_result = await db.execute(feedback_stmt)
+    feedback_rows = feedback_result.all()
+
+    agency_stats: dict[str, dict[str, int]] = {}
+    domain_stats: dict[str, dict[str, int]] = {}
+
+    for actual_outcome, agency, domain in feedback_rows:
+        agency_key = (agency or "").strip().lower()
+        domain_key = (domain.value if domain else "").strip().lower()
+
+        if agency_key:
+            agency_stats.setdefault(agency_key, {"wins": 0, "total": 0})
+            agency_stats[agency_key]["total"] += 1
+            if actual_outcome == "WIN":
+                agency_stats[agency_key]["wins"] += 1
+
+        if domain_key:
+            domain_stats.setdefault(domain_key, {"wins": 0, "total": 0})
+            domain_stats[domain_key]["total"] += 1
+            if actual_outcome == "WIN":
+                domain_stats[domain_key]["wins"] += 1
+
+    engine = BidDecisionEngine()
+    scored: List[dict] = []
+
+    for opp in opportunities:
+        if not opp.analysis:
+            continue
+
+        doc_text = "\n\n".join((d.raw_text or "") for d in (opp.documents or []))[:120000]
+        decision = engine.evaluate(
+            rfp={
+                "estimated_value": opp.estimated_value,
+                "submission_deadline": opp.submission_deadline,
+                "state": opp.state,
+                "place_of_performance": opp.place_of_performance,
+                "procurement_type": opp.procurement_type.value if opp.procurement_type else None,
+                "agency": opp.agency,
+                "domain": opp.domain.value if opp.domain else None,
+            },
+            analysis={
+                "technical_requirements": opp.analysis.technical_requirements or [],
+                "compliance_standards": opp.analysis.compliance_standards or [],
+                "contract_summary": opp.analysis.contract_summary or "",
+                "deliverables": opp.analysis.deliverables or [],
+            },
+            company_profile=company_profile,
+            document_char_count=len(doc_text),
+            deliverable_count=len(opp.analysis.deliverables or []),
+        )
+
+        scored.append(
+            {
+                "rfp_id": str(opp.id),
+                "title": opp.title,
+                "agency": opp.agency,
+                "domain": opp.domain.value if opp.domain else None,
+                "procurement_type": opp.procurement_type.value if opp.procurement_type else None,
+                "contract_summary": opp.analysis.contract_summary or "",
+                "company_industries": company_profile.get("industry_focus") or company_profile.get("industries") or [],
+                "company_capabilities": company_profile.get("capabilities") or [],
+                "company_certifications": company_profile.get("certifications") or [],
+                "technical_requirements": opp.analysis.technical_requirements or [],
+                "compliance_standards": opp.analysis.compliance_standards or [],
+                "extraction_reliability": _compute_extraction_reliability(opp),
+                "fallback_usage": _compute_fallback_usage(opp),
+                "new_agency_entry": (opp.agency or "").strip().lower() not in agency_stats,
+                "historical_win_rate": _compute_history_win_rate(
+                    agency=(opp.agency or "").strip().lower(),
+                    domain=(opp.domain.value if opp.domain else "").strip().lower(),
+                    agency_stats=agency_stats,
+                    domain_stats=domain_stats,
+                ),
+                "historical_sample_size": _compute_history_sample_size(
+                    agency=(opp.agency or "").strip().lower(),
+                    domain=(opp.domain.value if opp.domain else "").strip().lower(),
+                    agency_stats=agency_stats,
+                    domain_stats=domain_stats,
+                ),
+                **decision,
+            }
+        )
+
+    if not scored:
+        raise HTTPException(
+            status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
+            detail="None of the selected opportunities have analysis results yet",
+        )
+
+    ranked = PrioritizationService().rank(
+        scored,
+        capacity=request.number_of_bids_team_can_handle,
+        team={
+            "engineers": request.number_of_engineers,
+            "proposal_writers": request.number_of_proposal_writers,
+            "compliance_specialists": request.number_of_compliance_specialists,
+            "members": [
+                {
+                    "role": m.role,
+                    "availability_hours_per_week": m.availability_hours_per_week,
+                    "specializations": m.specializations,
+                }
+                for m in request.team_members
+            ],
+        },
+        planning_horizon_weeks=request.planning_horizon_weeks,
+    )
+
+    top_opportunities = [
+        {
+            "rfp_id": item.get("rfp_id"),
+            "title": item.get("title"),
+            "agency": item.get("agency"),
+            "decision": item.get("decision"),
+            "win_probability": item.get("win_probability"),
+            "effort_hours": item.get("effort_hours"),
+            "roi_score": item.get("roi_score"),
+            "strategic_score": item.get("strategic_score"),
+            "priority_rank": item.get("priority_rank"),
+            "focus": item.get("focus", False),
+            "why_selected": item.get("why_selected", []),
+            "why_not_others": item.get("why_not_others", []),
+            "next_steps": item.get("next_steps", []),
+            "compliance_steps": item.get("compliance_steps", []),
+            "proposal_sections": item.get("proposal_sections", []),
+            "agency_interaction_steps": item.get("agency_interaction_steps", []),
+            "estimated_timeline": item.get("estimated_timeline", "2-4 weeks"),
+            "team_required": item.get("team_required", {}),
+            "timeline_weeks": item.get("timeline_weeks", {"start_week": 1, "end_week": 2}),
+            "extraction_reliability": item.get("extraction_reliability", 0.7),
+            "fallback_usage": item.get("fallback_usage", 0.0),
+            "confidence": item.get("confidence", 0.0),
+            "recommendation": item.get("recommendation"),
+            "match_score": item.get("match_score"),
+            "priority_score": item.get("priority_score"),
+            "risk_level": item.get("risk_level"),
+            "hard_blockers": item.get("hard_blockers", []),
+            "soft_blockers": item.get("soft_blockers", []),
+        }
+        for item in ranked.get("top_opportunities", [])
+    ]
+
+    focus_list = [
+        {
+            "rfp_id": item.get("rfp_id"),
+            "title": item.get("title"),
+            "priority_rank": item.get("priority_rank"),
+            "recommendation": item.get("recommendation"),
+        }
+        for item in ranked.get("recommended_focus_list", [])
+    ]
+
+    return PrioritizeRFPsResponse(
+        total=ranked.get("total", 0),
+        capacity=ranked.get("capacity", request.number_of_bids_team_can_handle),
+        focus_mode_recommendation=ranked.get("focus_mode_recommendation", "FOCUS ON THESE - IGNORE OTHERS"),
+        ignored_count=ranked.get("ignored_count", 0),
+        portfolio_feasibility=ranked.get("portfolio_feasibility", {}),
+        conflict_report=ranked.get("conflict_report", {}),
+        adjusted_feasible_portfolio=ranked.get("adjusted_feasible_portfolio", []),
+        top_opportunities=top_opportunities,
+        recommended_focus_list=focus_list,
+    )
+
+
+def _compute_history_win_rate(
+    agency: str,
+    domain: str,
+    agency_stats: dict[str, dict[str, int]],
+    domain_stats: dict[str, dict[str, int]],
+) -> float | None:
+    agency_data = agency_stats.get(agency)
+    domain_data = domain_stats.get(domain)
+
+    weighted_wins = 0.0
+    weighted_total = 0.0
+
+    if agency_data and agency_data["total"] > 0:
+        weighted_wins += agency_data["wins"] * 0.6
+        weighted_total += agency_data["total"] * 0.6
+    if domain_data and domain_data["total"] > 0:
+        weighted_wins += domain_data["wins"] * 0.4
+        weighted_total += domain_data["total"] * 0.4
+
+    if weighted_total <= 0:
+        return None
+    return weighted_wins / weighted_total
+
+
+def _compute_history_sample_size(
+    agency: str,
+    domain: str,
+    agency_stats: dict[str, dict[str, int]],
+    domain_stats: dict[str, dict[str, int]],
+) -> int:
+    agency_total = agency_stats.get(agency, {}).get("total", 0)
+    domain_total = domain_stats.get(domain, {}).get("total", 0)
+    return int(agency_total + domain_total)
+
+
+def _compute_extraction_reliability(opp: RFPOpportunity) -> float:
+    docs = opp.documents or []
+    if not docs:
+        return 0.25
+
+    total = len(docs)
+    extracted = sum(1 for d in docs if d.text_extracted)
+    chunked = sum(1 for d in docs if (d.chunk_count or 0) > 0)
+    ratio = ((extracted / total) * 0.6) + ((chunked / total) * 0.4)
+    return max(0.0, min(1.0, ratio))
+
+
+def _compute_fallback_usage(opp: RFPOpportunity) -> float:
+    raw = (opp.analysis.raw_analysis_json or {}) if opp.analysis else {}
+    reliability = raw.get("reliability", {}) if isinstance(raw, dict) else {}
+    used = [
+        1.0 if reliability.get("llm_fallback_used") else 0.0,
+        1.0 if reliability.get("vector_fallback_used") else 0.0,
+        1.0 if reliability.get("document_fallback_used") else 0.0,
+    ]
+    return sum(used) / len(used)
+
+
+@router.post(
+    "/decision-feedback/outcome",
+    response_model=DecisionFeedbackUpdateResponse,
+    summary="Record actual bid outcome for decision feedback loop",
+)
+async def update_decision_feedback_outcome(
+    request: DecisionFeedbackUpdateRequest,
+    db: AsyncSession = Depends(get_db_session),
+):
+    from backend.services.feedback_service import FeedbackService
+
+    try:
+        feedback = await FeedbackService.record_outcome(
+            db=db,
+            feedback_id=request.feedback_id,
+            actual_outcome=request.actual_outcome,
+            outcome_notes=request.outcome_notes,
+        )
+        await db.commit()
+    except ValueError as exc:
+        raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(exc))
+
+    return DecisionFeedbackUpdateResponse(
+        feedback_id=feedback.id,
+        actual_outcome=feedback.actual_outcome or "UNKNOWN",
+        prediction_delta=feedback.prediction_delta,
+        outcome_notes=feedback.outcome_notes,
     )
 
 
@@ -298,3 +828,5 @@ async def create_rfp(
     await db.refresh(new_opp)
     logger.info("Manual RFP created: %s", new_opp.opportunity_id)
     return RFPOpportunityResponse.model_validate(new_opp)
+
+
