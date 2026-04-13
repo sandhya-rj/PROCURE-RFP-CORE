@@ -194,6 +194,12 @@ async def demo_analyze_url(
     Deterministic end-to-end path for demo validation:
     fetch URL -> create opportunity -> extract/chunk -> index vectors -> analyze -> return decision output.
     """
+    if not settings.DEBUG:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail="Endpoint is disabled in production runtime",
+        )
+
     from backend.services.crawler_service import CrawlerService
     from backend.services.contact_extraction_service import ContactExtractionService
     from backend.services.company_profile_service import CompanyProfileService

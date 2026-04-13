@@ -84,7 +84,7 @@ Write a 2-3 paragraph compliance statement that:
 1. Acknowledges and addresses each required compliance standard
 2. Describes our existing certifications and compliance posture
 3. Outlines our plan to achieve any additional required certifications
-4. References specific frameworks (e.g., NIST SP 800-53, FedRAMP, CMMC) with specificity
+4. References specific frameworks that are explicitly required by the RFP with specificity
 
 Be factual, specific, and professional. Do not claim certifications not listed above.""",
 )
@@ -189,6 +189,6 @@ Return a JSON object ONLY with the cost structure:
   ],
   "total_estimated_range": "$X,XXX,XXX - $X,XXX,XXX",
   "notes": "Detailed cost breakdown to be provided upon request. All rates are fully burdened.",
-  "contract_vehicles": ["GSA Schedule", "SEWP VI", "CIO-SP4"]
+  "contract_vehicles": ["Primary IDIQ Vehicle", "Agency BPA", "Open Competition"]
 }}""",
 )

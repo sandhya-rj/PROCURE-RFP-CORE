@@ -83,7 +83,7 @@ export default function SearchInterface() {
             type="text"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
-            placeholder="e.g. AI contracts from Department of Energy, cloud migration cybersecurity..."
+            placeholder="e.g. healthcare SaaS modernization, HR platform services, document workflow automation"
             className="flex-1 border border-gray-300 rounded-lg px-4 py-3 text-sm focus:outline-none focus:ring-2 focus:ring-blue-500 focus:border-transparent"
           />
           <button
@@ -138,7 +138,7 @@ export default function SearchInterface() {
         {/* Quick search examples */}
         <div className="flex flex-wrap gap-2 mt-3">
           <span className="text-xs text-gray-400">Try:</span>
-          {['AI Department of Energy', 'cloud migration FedRAMP', 'cybersecurity CMMC', 'data analytics HHS'].map((q) => (
+          {['Healthcare SaaS platform', 'HR technology modernization', 'ERP workflow integration', 'Document management system'].map((q) => (
             <button
               key={q}
               type="button"

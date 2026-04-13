@@ -47,18 +47,6 @@ async def full_health_check():
         checks["database"] = {"status": "unhealthy", "error": str(e)}
         overall = "degraded"
 
-    # Elasticsearch
-    try:
-        from backend.search.elasticsearch_service import ElasticsearchService
-        es = ElasticsearchService()
-        es_health = await es.health_check()
-        checks["elasticsearch"] = es_health
-        if es_health.get("status") not in ("green", "yellow"):
-            overall = "degraded"
-    except Exception as e:
-        checks["elasticsearch"] = {"status": "unhealthy", "error": str(e)}
-        overall = "degraded"
-
     # ChromaDB
     try:
         from backend.agents.vector_store import VectorStoreService

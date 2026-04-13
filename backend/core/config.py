@@ -83,9 +83,9 @@ class OllamaSettings(BaseSettings):
     OLLAMA_BASE_URL: str = Field(default="http://localhost:11434", env="OLLAMA_BASE_URL")
     OLLAMA_MODEL: str = Field(default="llama3", env="OLLAMA_MODEL")
     OLLAMA_EMBED_MODEL: str = Field(default="nomic-embed-text", env="OLLAMA_EMBED_MODEL")
-    OLLAMA_TIMEOUT: int = Field(default=300, env="OLLAMA_TIMEOUT")
+    OLLAMA_TIMEOUT: int = Field(default=5, env="OLLAMA_TIMEOUT")
     OLLAMA_TEMPERATURE: float = Field(default=0.1, env="OLLAMA_TEMPERATURE")
-    OLLAMA_MAX_TOKENS: int = Field(default=4096, env="OLLAMA_MAX_TOKENS")
+    OLLAMA_MAX_TOKENS: int = Field(default=512, env="OLLAMA_MAX_TOKENS")
 
     class Config:
         env_file = ".env"
@@ -153,11 +153,11 @@ class AppSettings(BaseSettings):
     # Company profile for relevance scoring
     COMPANY_NAME: str = Field(default="TechGov Solutions LLC", env="COMPANY_NAME")
     COMPANY_SERVICES: str = Field(
-        default="AI,Cloud Computing,Cybersecurity,Data Analytics,Digital Transformation,GovTech",
+        default="Application Development,Cloud Engineering,Data Analytics,Business Process Automation,Digital Transformation",
         env="COMPANY_SERVICES"
     )
     COMPANY_CLEARANCES: str = Field(
-        default="FedRAMP,NIST,CMMC Level 2",
+        default="SOC 2,ISO 27001,HIPAA",
         env="COMPANY_CLEARANCES"
     )
 

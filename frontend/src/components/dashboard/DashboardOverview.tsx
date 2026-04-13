@@ -1,8 +1,14 @@
 'use client';
 
 import { useEffect, useMemo, useState } from 'react';
-import { rfpApi, systemApi } from '@/lib/api';
-import type { DemoAnalyzeUrlResponse, PrioritizeRFPsResponse, PrioritizedOpportunity, RFPOpportunitySummary, SystemHealth } from '@/types';
+import { pipelineApi, rfpApi, systemApi } from '@/lib/api';
+import type {
+  PipelineStatus,
+  PrioritizeRFPsResponse,
+  PrioritizedOpportunity,
+  RFPOpportunitySummary,
+  SystemHealth,
+} from '@/types';
 
 function decisionStyle(decision?: string) {
   if (decision === 'BID') return 'bg-emerald-600 text-white';
@@ -47,11 +53,9 @@ export default function DashboardOverview() {
   const [decisionData, setDecisionData] = useState<PrioritizeRFPsResponse | null>(null);
   const [selectedId, setSelectedId] = useState<string>('');
   const [loading, setLoading] = useState(true);
-
-  const [demoUrl, setDemoUrl] = useState('https://example.com/sample.pdf');
-  const [demoLoading, setDemoLoading] = useState(false);
-  const [demoError, setDemoError] = useState('');
-  const [demoResult, setDemoResult] = useState<DemoAnalyzeUrlResponse | null>(null);
+  const [pipelineStatus, setPipelineStatus] = useState<PipelineStatus | null>(null);
+  const [pipelineLogs, setPipelineLogs] = useState<string[]>([]);
+  const [pipelineBusy, setPipelineBusy] = useState(false);
 
   const selectedOpportunity = useMemo<PrioritizedOpportunity | null>(() => {
     const items = decisionData?.top_opportunities || [];
@@ -102,23 +106,43 @@ export default function DashboardOverview() {
     loadDashboard();
   }, []);
 
-  async function handleDemoAnalyze(event: React.FormEvent) {
-    event.preventDefault();
-    setDemoError('');
-    setDemoLoading(true);
-    setDemoResult(null);
+  useEffect(() => {
+    let active = true;
+
+    async function pollStatus() {
+      try {
+        const status = await pipelineApi.status();
+        if (!active) return;
+        setPipelineStatus(status);
+        setPipelineLogs((prev) => {
+          const next = [
+            `${new Date().toISOString()} status=${status.status} notices=${status.total_notices} page=${status.current_page} failures=${status.failures}`,
+            ...prev,
+          ];
+          return next.slice(0, 20);
+        });
+      } catch {
+        if (!active) return;
+      }
+    }
+
+    pollStatus();
+    const interval = setInterval(pollStatus, 5000);
+    return () => {
+      active = false;
+      clearInterval(interval);
+    };
+  }, []);
+
+  async function runPipeline() {
+    setPipelineBusy(true);
     try {
-      const result = await rfpApi.demoAnalyzeUrl({
-        rfp_url: demoUrl,
-        company_domain: 'example.com',
-        company_size_tier: 'medium',
-      });
-      setDemoResult(result);
-      await loadDashboard();
-    } catch (error: unknown) {
-      setDemoError(error instanceof Error ? error.message : 'Unable to analyze URL');
+      await pipelineApi.run();
+      const status = await pipelineApi.status();
+      setPipelineStatus(status);
+      setPipelineLogs((prev) => [`${new Date().toISOString()} triggered run-pipeline`, ...prev].slice(0, 20));
     } finally {
-      setDemoLoading(false);
+      setPipelineBusy(false);
     }
   }
 
@@ -139,36 +163,33 @@ export default function DashboardOverview() {
           <div className="text-right">
             <p className="text-xs uppercase tracking-wide text-slate-500">System Status</p>
             <p className="mt-1 text-sm font-semibold text-slate-900">{health?.status || 'Checking'}</p>
+            <button
+              onClick={runPipeline}
+              disabled={pipelineBusy}
+              className="mt-3 rounded-lg bg-slate-900 px-3 py-2 text-xs font-semibold text-white disabled:cursor-not-allowed disabled:opacity-50"
+            >
+              {pipelineBusy ? 'Starting...' : 'Run Pipeline'}
+            </button>
           </div>
         </div>
       </header>
 
       <section className="rounded-2xl border border-slate-200 bg-white p-5">
-        <h2 className="text-lg font-semibold text-slate-900">Analyze RFP URL</h2>
-        <p className="mt-1 text-sm text-slate-500">Run end-to-end analysis and refresh decision intelligence for the active portfolio.</p>
-        <form onSubmit={handleDemoAnalyze} className="mt-4 flex flex-col gap-3 sm:flex-row sm:items-center">
-          <input
-            type="url"
-            required
-            value={demoUrl}
-            onChange={(e) => setDemoUrl(e.target.value)}
-            className="flex-1 rounded-lg border border-slate-300 px-3 py-2 text-sm"
-            placeholder="https://agency.gov/rfp.pdf"
-          />
-          <button
-            type="submit"
-            disabled={demoLoading}
-            className="rounded-lg bg-slate-900 px-4 py-2 text-sm font-semibold text-white disabled:opacity-50"
-          >
-            {demoLoading ? 'Analyzing...' : 'Analyze'}
-          </button>
-        </form>
-        {demoError && <p className="mt-3 text-sm text-red-600">{demoError}</p>}
-        {demoResult && (
-          <div className="mt-4 rounded-lg border border-slate-200 bg-slate-50 p-4 text-sm text-slate-700">
-            Analysis completed: {demoResult.bid_decision} · Match {demoResult.match_score} · Win {asPercent(demoResult.win_probability)}
+        <div className="grid grid-cols-2 gap-3 md:grid-cols-5">
+          {metricCard('Total Notices', String(pipelineStatus?.total_notices ?? 0))}
+          {metricCard('Current Page', String(pipelineStatus?.current_page ?? 0))}
+          {metricCard('Attachments', String(pipelineStatus?.attachments ?? 0))}
+          {metricCard('Failures', String(pipelineStatus?.failures ?? 0))}
+          {metricCard('Pipeline', String(pipelineStatus?.status ?? 'idle'))}
+        </div>
+        <div className="mt-4 rounded-lg bg-slate-50 p-3">
+          <p className="text-xs uppercase tracking-wide text-slate-500">Runtime Logs</p>
+          <div className="mt-2 max-h-36 overflow-auto space-y-1">
+            {pipelineLogs.length ? pipelineLogs.map((row) => (
+              <p key={row} className="text-xs text-slate-700">{row}</p>
+            )) : <p className="text-xs text-slate-500">No runtime logs yet.</p>}
           </div>
-        )}
+        </div>
       </section>
 
       {loading ? (
@@ -177,7 +198,7 @@ export default function DashboardOverview() {
         <section className="rounded-2xl border border-slate-200 bg-white p-8">
           <h2 className="text-xl font-semibold text-slate-900">No analyzable opportunities yet</h2>
           <p className="mt-2 text-sm text-slate-600">
-            The dashboard needs analyzed opportunities to generate bid decisions. Use Analyze RFP URL above to populate the decision engine.
+            The dashboard needs analyzed opportunities to generate bid decisions. Run ingestion and analysis pipelines to populate the decision engine.
           </p>
         </section>
       ) : (

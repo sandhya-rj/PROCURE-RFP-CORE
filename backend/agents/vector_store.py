@@ -6,8 +6,15 @@ import logging
 import uuid
 from typing import Any, Dict, List, Optional
 
-import chromadb
-from chromadb.config import Settings as ChromaSettings
+try:
+    import chromadb
+    from chromadb.config import Settings as ChromaSettings
+except Exception as exc:  # pragma: no cover - import-time safety for incompatible runtimes
+    chromadb = None
+    ChromaSettings = None
+    _CHROMA_IMPORT_ERROR = exc
+else:
+    _CHROMA_IMPORT_ERROR = None
 
 from backend.core.config import settings
 
@@ -20,13 +27,15 @@ class VectorStoreService:
     """
 
     def __init__(self):
-        self._client: Optional[chromadb.HttpClient] = None
+        self._client: Optional[Any] = None
         self._collection = None
         self.collection_name = settings.CHROMA_COLLECTION_RFP
 
     @property
-    def client(self) -> chromadb.HttpClient:
+    def client(self) -> Any:
         if self._client is None:
+            if chromadb is None or ChromaSettings is None:
+                raise RuntimeError(f"ChromaDB dependency unavailable: {_CHROMA_IMPORT_ERROR}")
             self._client = chromadb.HttpClient(
                 host=settings.CHROMA_HOST,
                 port=settings.CHROMA_PORT,

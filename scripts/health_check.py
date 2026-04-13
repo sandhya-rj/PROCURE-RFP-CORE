@@ -44,6 +44,34 @@ def _http_get(url: str, timeout: float = 5.0) -> Tuple[int, str]:
         return resp.status, body
 
 
+def check_python_runtime() -> CheckResult:
+    version = f"{sys.version_info.major}.{sys.version_info.minor}.{sys.version_info.micro}"
+    if (sys.version_info.major, sys.version_info.minor) != (3, 11):
+        return CheckResult("Python Runtime", False, f"Expected 3.11.x but running {version}")
+    return CheckResult("Python Runtime", True, f"Running Python {version}")
+
+
+def check_core_imports() -> CheckResult:
+    required = [
+        "fastapi",
+        "uvicorn",
+        "chromadb",
+        "langchain_community",
+        "sqlalchemy",
+        "asyncpg",
+    ]
+    missing: List[str] = []
+    for module_name in required:
+        try:
+            importlib.import_module(module_name)
+        except Exception:
+            missing.append(module_name)
+
+    if missing:
+        return CheckResult("Core Python Imports", False, f"Missing/failed imports: {', '.join(missing)}")
+    return CheckResult("Core Python Imports", True, "All required backend imports resolved")
+
+
 def check_postgres() -> CheckResult:
     try:
         psycopg2 = importlib.import_module("psycopg2")
@@ -167,6 +195,8 @@ def check_ollama() -> CheckResult:
 
 def run_checks() -> List[CheckResult]:
     checks: List[Callable[[], CheckResult]] = [
+        check_python_runtime,
+        check_core_imports,
         check_postgres,
         check_redis,
         check_elasticsearch,

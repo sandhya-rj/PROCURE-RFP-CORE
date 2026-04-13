@@ -17,27 +17,40 @@ _llm_instance = None
 _embedding_instance = None
 
 
-def get_llm(temperature: Optional[float] = None) -> Ollama:
+def get_llm(
+    temperature: Optional[float] = None,
+    timeout: Optional[int] = None,
+    max_tokens: Optional[int] = None,
+) -> Ollama:
     """
     Get a configured Ollama LLM instance.
     Uses a module-level singleton per temperature setting.
     """
     global _llm_instance
     temp = temperature if temperature is not None else settings.OLLAMA_TEMPERATURE
+    request_timeout = timeout if timeout is not None else settings.OLLAMA_TIMEOUT
+    max_predict = max_tokens if max_tokens is not None else settings.OLLAMA_MAX_TOKENS
 
-    if _llm_instance is None or _llm_instance.temperature != temp:
+    if (
+        _llm_instance is None
+        or _llm_instance.temperature != temp
+        or getattr(_llm_instance, "timeout", None) != request_timeout
+        or getattr(_llm_instance, "num_predict", None) != max_predict
+    ):
         logger.info(
-            "Initializing Ollama LLM — model=%s url=%s temperature=%.2f",
+            "Initializing Ollama LLM — model=%s url=%s temperature=%.2f timeout=%s max_tokens=%s",
             settings.OLLAMA_MODEL,
             settings.OLLAMA_BASE_URL,
             temp,
+            request_timeout,
+            max_predict,
         )
         _llm_instance = Ollama(
             model=settings.OLLAMA_MODEL,
             base_url=settings.OLLAMA_BASE_URL,
             temperature=temp,
-            num_predict=settings.OLLAMA_MAX_TOKENS,
-            timeout=settings.OLLAMA_TIMEOUT,
+            num_predict=max_predict,
+            timeout=request_timeout,
             verbose=settings.DEBUG,
         )
 

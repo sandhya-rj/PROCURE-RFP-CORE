@@ -20,6 +20,7 @@ from backend.agents.prompts.analysis_prompts import (
     RFP_ANALYSIS_PROMPT,
     SCORING_PROMPT,
 )
+from backend.agents.rag_retriever import LocalRAGRetriever
 from backend.agents.vector_store import VectorStoreService
 from backend.core.config import settings
 from backend.core.exceptions import AIAnalysisError
@@ -40,6 +41,7 @@ class RFPAnalysisAgent:
 
     def __init__(self):
         self.vector_store = VectorStoreService()
+        self.local_rag = LocalRAGRetriever()
         self._llm = None
 
     @property
@@ -124,6 +126,31 @@ class RFPAnalysisAgent:
 
         retrieved_chunks = []
         seen_content = set()
+
+        # Local FAISS knowledge base retrieval (Phase 3 RAG integration).
+        local_query = " ".join(
+            [
+                str(metadata.get("title") or ""),
+                str(metadata.get("description") or ""),
+                str(metadata.get("agency") or ""),
+            ]
+        ).strip() or str(fallback_text or "")[:600]
+        local_rows = self.local_rag.retrieve(local_query, top_k=5)
+        for row in local_rows:
+            content = str(row.get("text") or "").strip()
+            if not content:
+                continue
+            content_hash = hash(content[:120])
+            if content_hash in seen_content:
+                continue
+            seen_content.add(content_hash)
+            retrieved_chunks.append(
+                "[LOCAL_RAG]"
+                f"\nnotice_id={row.get('notice_id', '')}"
+                f"\nsource={row.get('source', '')}"
+                f"\nfile={row.get('file_name', '')}"
+                f"\n{content}"
+            )
 
         for query in queries:
             results = self.vector_store.similarity_search(

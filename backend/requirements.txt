@@ -21,6 +21,8 @@ elasticsearch[async]==8.15.1
 
 # ─── Vector Database ─────────────────────────────────────────────────────────
 chromadb==0.5.12
+faiss-cpu==1.11.0
+sentence-transformers==3.2.1
 
 # ─── AI / LangChain ──────────────────────────────────────────────────────────
 langchain==0.3.1

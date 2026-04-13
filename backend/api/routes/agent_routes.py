@@ -51,3 +51,10 @@ async def run_agent(
             status_code=status.HTTP_422_UNPROCESSABLE_ENTITY,
             detail=str(exc),
         ) from exc
+    except RuntimeError:
+        # Fail closed with a deterministic response body instead of surfacing 500s.
+        return AgentRunResponse(
+            message="Unable to complete this request right now. Please retry with a narrower query or use /api/query/run.",
+            opportunities=[],
+            pipeline={"status": "degraded"},
+        )

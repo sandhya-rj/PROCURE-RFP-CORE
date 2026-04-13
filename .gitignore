@@ -1,63 +1,82 @@
-# ─── Python ───────────────────────────────────────────────────────────────────
+# Environment files
+.env
+.env.*
+!.env.example
+!.env.template
+
+# Python
 __pycache__/
 *.py[cod]
-*$py.class
+*.pyo
+*.pyd
 *.so
-*.egg
-*.egg-info/
-dist/
-build/
-.eggs/
-.mypy_cache/
-.pytest_cache/
-.ruff_cache/
+.python-version
 .venv/
 venv/
 env/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.tox/
+.coverage
+htmlcov/
 
-# ─── Environment files ────────────────────────────────────────────────────────
-.env
-.env.local
-.env.*.local
-
-# ─── Node / Next.js ───────────────────────────────────────────────────────────
+# Node / frontend build
+node_modules/
 frontend/node_modules/
+.next/
 frontend/.next/
+out/
 frontend/out/
-frontend/.vercel/
+.turbo/
 frontend/.turbo/
+*.tsbuildinfo
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
 
-# ─── Docker / Infra ───────────────────────────────────────────────────────────
-docker-compose.override.yml
-*.pid
-
-# ─── Data / Downloads ─────────────────────────────────────────────────────────
-data/rfp_documents/
-data/chroma/
+# Logs / runtime / pids
 logs/
 *.log
+*.pid
+backend.pid
+frontend.pid
+worker.pid
 
-# ─── IDE / OS ─────────────────────────────────────────────────────────────────
+# Generated runtime outputs and proof folders
+EXECUTION_PROOF/
+PRODUCTION_PROOF/
+PRODUCTION_PROOF_FINAL/
+GAP_AUDIT_PROOF/
+browser_data/
+
+# Local databases and caches
+*.db
+*.sqlite
+*.sqlite3
+*.db-journal
+vector_db/
+
+# Generated archives
+*.zip
+*.tar
+*.tar.gz
+
+# Knowledge base / raw and generated data
+data/
+memory/
+reports/
+
+# OS / editor junk
 .DS_Store
-.vscode/
-.idea/
 Thumbs.db
+.idea/
+.vscode/
 *.swp
 *.swo
 
-# ─── Secrets / Keys ───────────────────────────────────────────────────────────
+# Secrets
 *.pem
 *.key
 *.cert
 secrets/
-
-# ─── Alembic ──────────────────────────────────────────────────────────────────
-backend/alembic/versions/__pycache__/
-
-# ─── Test artifacts ───────────────────────────────────────────────────────────
-.coverage
-htmlcov/
-.tox/

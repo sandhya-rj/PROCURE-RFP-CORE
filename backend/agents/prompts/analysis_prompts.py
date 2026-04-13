@@ -39,9 +39,9 @@ Extract the following information and return a JSON object ONLY (no markdown, no
     "specific technical requirement 2"
   ],
   "compliance_standards": [
-    "e.g. FedRAMP Moderate",
-    "NIST SP 800-53",
-    "CMMC Level 2"
+    "e.g. HIPAA",
+    "SOC 2",
+    "ISO 27001"
   ],
   "evaluation_criteria": [
     "Technical Approach",
